@@ -88,6 +88,15 @@ export async function startManager(host: ManagerHost, options: { ports?: number[
       await hostApi.close(id); shots.delete(id);
       return send(res, 200, '{"ok":true}');
     }
+    // Window arrangement: read / change the settings, and tile the real windows now.
+    if (req.method === 'GET' && url.pathname === '/api/arrange') return send(res, 200, JSON.stringify(await readArrange()));
+    if (req.method === 'POST' && url.pathname === '/api/arrange') {
+      const current = await readArrange();
+      const next = { auto: url.searchParams.has('auto') ? url.searchParams.get('auto') === '1' : current.auto, cols: url.searchParams.has('cols') ? clampCols(url.searchParams.get('cols')) : current.cols };
+      await writeArrange(next);
+      const order = [...hostApi.tiles()].sort((a, b) => a.openedAt - b.openedAt).map(t => t.profileId);
+      return send(res, 200, JSON.stringify({ ok: true, ...next, arranged: await arrangeWindows(order, next.cols) }));
+    }
     if (req.method === 'POST' && url.pathname === '/api/close-all') {
       for (const t of hostApi.tiles()) await hostApi.close(t.profileId).catch(() => {});
       shots.clear();
@@ -141,6 +150,73 @@ Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '*camoufo
 if ($done) { 'ok' } else { 'none' }`;
   return new Promise(resolve => {
     execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 15000 }, (error, stdout) => resolve(!error && stdout.trim() === 'ok'));
+  });
+}
+
+/** Window arrangement, remembered on this PC: tile automatically when windows open/close, and how
+ *  many columns (0 = automatic). */
+export interface ArrangeSettings { auto: boolean; cols: number }
+const arrangeFile = join(root, 'arrange.json');
+export async function readArrange(): Promise<ArrangeSettings> {
+  try { const s = JSON.parse(await readFile(arrangeFile, 'utf8')); return { auto: s.auto === true, cols: clampCols(s.cols) }; }
+  catch { return { auto: false, cols: 0 }; }
+}
+export async function writeArrange(s: ArrangeSettings) { await writeFile(arrangeFile, JSON.stringify({ auto: !!s.auto, cols: clampCols(s.cols) })); }
+const clampCols = (v: unknown) => { const n = Math.floor(Number(v)); return Number.isFinite(n) ? Math.min(6, Math.max(0, n)) : 0; };
+
+/** Tile the real Camoufox windows of these profiles (in this order) as an even grid over the
+ *  primary screen's work area. 0 columns = automatic (about square). DPI-aware, and compensates
+ *  Windows 10/11's invisible resize borders so neighbours touch. Resolves to how many it moved. */
+export function arrangeWindows(profileIds: string[], cols: number): Promise<number> {
+  const ids = profileIds.filter(id => /^[a-f0-9-]{36}$/.test(id));
+  if (!ids.length) return Promise.resolve(0);
+  const script = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class SmArrange {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool r);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
+}
+"@
+[SmArrange]::SetProcessDPIAware() | Out-Null
+$wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$procs = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '*camoufox*' })
+$wins = @()
+foreach ($id in @(${ids.map(id => `'${id}'`).join(',')})) {
+  foreach ($p in ($procs | Where-Object { $_.CommandLine -like "*$id*" })) {
+    $h = (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue).MainWindowHandle
+    if ($h -and $h -ne [IntPtr]::Zero) { $wins += $h; break }
+  }
+}
+$n = $wins.Count
+if ($n -eq 0) { '0'; return }
+$cols = ${Math.floor(cols)}
+if ($cols -le 0) { $cols = [int][Math]::Ceiling([Math]::Sqrt($n)) }
+$cols = [Math]::Min($cols, $n)
+$rows = [int][Math]::Ceiling($n / $cols)
+$cw = [int][Math]::Floor($wa.Width / $cols); $ch = [int][Math]::Floor($wa.Height / $rows)
+for ($i = 0; $i -lt $n; $i++) {
+  $h = $wins[$i]
+  if ([SmArrange]::IsIconic($h) -or [SmArrange]::IsZoomed($h)) { [SmArrange]::ShowWindow($h, 9) | Out-Null }
+  $x = $wa.X + ($i % $cols) * $cw; $y = $wa.Y + [Math]::Floor($i / $cols) * $ch
+  $r = New-Object SmArrange+RECT; $f = New-Object SmArrange+RECT
+  [SmArrange]::GetWindowRect($h, [ref]$r) | Out-Null
+  $l = 0; $t = 0; $rr = 0; $b = 0
+  if ([SmArrange]::DwmGetWindowAttribute($h, 9, [ref]$f, 16) -eq 0) { $l = $f.L - $r.L; $t = $f.T - $r.T; $rr = $r.R - $f.R; $b = $r.B - $f.B }
+  [SmArrange]::MoveWindow($h, $x - $l, $y - $t, $cw + $l + $rr, $ch + $t + $b, $true) | Out-Null
+}
+"$n"`;
+  return new Promise(resolve => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 30000 }, (error, stdout) => {
+      resolve(error ? 0 : Number(String(stdout).trim().split(/\s+/).pop()) || 0);
+    });
   });
 }
 

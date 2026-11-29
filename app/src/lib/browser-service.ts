@@ -118,6 +118,10 @@ export async function effective(owner: number, accountId: number) {
   return resolveConfig(a, () => groupProxy, () => p);
 }
 export const MAX_WINDOWS = 10;
+/** How long a post may wait in the queue (behind this account's other posts, or for a free window). */
+const POST_TTL = 6 * 3600;
+/** Steps a running post reports (agent posting.ts PostStep). */
+const POST_STEPS = ['window', 'login', 'open', 'file', 'caption', 'schedule', 'upload', 'submit', 'confirm'];
 export async function expireJobs(owner: number) {
   await db.update(jobs).set({ state: "expired" }).where(and(eq(jobs.ownerUserId, owner), inArray(jobs.state, pending), lt(jobs.expiresAt, now())));
 }
@@ -352,7 +356,7 @@ export async function queue(owner: number, b: Record<string, unknown>) {
   const version = device.version.split('.').map(Number);
   if (['post', 'preview'].includes(kind) && (!/^\d+\.\d+\.\d+$/.test(device.version) || version[0] < 1 || (version[0] === 1 && version[1] === 0 && version[2] < 4))) fail('Cập nhật chương trình Windows lên 1.0.4 để xem trước và đăng bài', 409);
   // Posting opens each account's own browser profile by itself (saved login, or it logs in).
-  if (kind === 'post' && !atLeast(device.version, [1, 0, 17])) fail('Cập nhật chương trình Windows lên 1.0.17 để đăng bài tự mở trình duyệt', 409);
+  if (kind === 'post' && !atLeast(device.version, [1, 0, 21])) fail('Cập nhật chương trình Windows lên 1.0.21 để đăng bài (giữ cửa sổ, đăng tiếp trong cùng cửa sổ)', 409);
   // A saved scenario: one shared folder split across the selected accounts (each video once).
   const scenario = kind === 'post' && b.scenarioId != null
     ? (await db.select().from(postScenarios).where(and(eq(postScenarios.id, id(b.scenarioId)), eq(postScenarios.ownerUserId, owner))))[0] ?? fail('Không tìm thấy kịch bản', 404)
@@ -408,7 +412,9 @@ export async function queue(owner: number, b: Record<string, unknown>) {
       if (kind === 'post' || kind === 'preview') {
         // No need to open the window first: the post job reuses an open window or opens the profile.
         const settings = scenario ? { folder: scenario.folder, caption: scenario.caption } : postingByAccount.get(target) ?? fail('Chưa gán thư mục trên máy này', 409);
-        if (busy(target, kind, false) || inserts.some(j => j.accountId === target)) fail('Tài khoản đang có lệnh đăng bài', 409);
+        // A post while this account is already posting is not refused: it waits its turn and then
+        // continues in the same window (sync hands one job per account at a time).
+        if ((kind === 'preview' && busy(target, kind, false)) || inserts.some(j => j.accountId === target && j.kind === kind)) fail('Tài khoản đang có lệnh đăng bài', 409);
         payload = JSON.stringify({ folder: settings.folder, caption: settings.caption });
         if (kind === 'post') {
           // Post the next unused video(s) in the folder: `perAccount` of them per account. Post now,
@@ -457,13 +463,38 @@ export async function queue(owner: number, b: Record<string, unknown>) {
           payload = JSON.stringify({ folder: settings.folder, caption: settings.caption, scheduleAt: scheduleAts[0], scheduleAts, deleteAfter, shared: !!scenario });
         }
       }
+      // Posting keeps the account's window open afterwards: when nothing of this account is active
+      // yet, first queue an `open` (marked auto) that owns the window; the post then works in it and
+      // the window stays when the post ends. Auto windows are closed only when another account
+      // needs the slot (sync). Posts may wait a while behind others, so they live 6 h in the queue.
+      const accountIdle = config && !['open', 'hide', 'feed', 'post'].some(k => busy(target, k, false));
+      if (kind === 'post' && accountIdle) {
+        inserts.push({ id: uuid(), ownerUserId: owner, deviceId, kind: 'open', accountId: target, proxyId: p?.id ?? null,
+          payload: JSON.stringify({ auto: true }), configKey: config!.key, autofill: b.autofill === false ? 0 : 1, createdAt: now(), expiresAt: now() + POST_TTL });
+      }
       inserts.push({ id: jobId, ownerUserId: owner, deviceId, kind, accountId: config ? target : null, proxyId: p?.id ?? null,
-        payload, configKey: config?.key ?? String(p?.revision), autofill: b.autofill === false ? 0 : 1, createdAt: now(), expiresAt: now() + (['open', 'hide', 'feed', 'post'].includes(kind) ? 3600 : 600) }); // these may wait for a free window
+        payload, configKey: config?.key ?? String(p?.revision), autofill: b.autofill === false ? 0 : 1,
+        createdAt: now() + (kind === 'post' && accountIdle ? 1 : 0), // after its `open`
+        expiresAt: now() + (kind === 'post' ? POST_TTL : ['open', 'hide', 'feed'].includes(kind) ? 3600 : 600) }); // these may wait for a free window
       result.push({ id: target, ok: true });
     } catch (e) { result.push({ id: target, ok: false, error: e instanceof AuthError ? e.message : "Đã có lệnh/phiên đang chạy cho tài khoản này" }); }
   }
-  // D1 allows 100 bound parameters per statement; a job row binds 11 → 8 rows per INSERT.
-  for (let i = 0; i < inserts.length; i += 8) await db.insert(jobs).values(inserts.slice(i, i + 8));
+  // D1 allows 100 bound parameters per statement; a job row binds 11 → 8 rows per INSERT. If a batch
+  // breaks a rule (e.g. two clicks racing for one account's window), insert its rows one by one so
+  // only that account reports the problem.
+  for (let i = 0; i < inserts.length; i += 8) {
+    const chunk = inserts.slice(i, i + 8);
+    try { await db.insert(jobs).values(chunk); }
+    catch {
+      for (const row of chunk) {
+        try { await db.insert(jobs).values(row); }
+        catch {
+          const r = result.find(x => x.id === row.accountId && x.ok);
+          if (r) { r.ok = false; r.error = "Đã có lệnh/phiên đang chạy cho tài khoản này"; }
+        }
+      }
+    }
+  }
   return { results: result };
 }
 export async function cancel(owner: number, jobId: string) {
@@ -598,7 +629,13 @@ export async function sync(device: Device, b: Record<string, unknown>) {
       // with how many videos were posted. A window this job opened closes when the job ends.
       const status = typeof r.status === "string" && statuses.includes(r.status) ? r.status : null;
       if (status && !unchanged(job, status, r.profileId)) { await db.update(profiles).set(statusPatch(status)).where(and(eq(profiles.accountId, job.accountId!), eq(profiles.jobId, job.id), eq(profiles.ownerUserId, device.ownerUserId), eq(profiles.id, String(r.profileId)))); remember(job, status); }
-      const post = isRecord(r.post) ? { posted: Math.max(0, Math.min(10, Math.floor(Number(r.post.posted) || 0))), total: Math.max(0, Math.min(10, Math.floor(Number(r.post.total) || 0))), ...(typeof r.post.error === 'string' ? { error: code(r.post.error) } : {}) } : null;
+      const n10 = (v: unknown) => Math.max(0, Math.min(10, Math.floor(Number(v) || 0)));
+      const post = isRecord(r.post) ? { posted: n10(r.post.posted), total: n10(r.post.total), ...(typeof r.post.error === 'string' ? { error: code(r.post.error) } : {}) } : null;
+      // While it runs: which video, which step, how far the upload is (the web shows it live).
+      if (r.done !== true && isRecord(r.post) && typeof r.post.step === 'string' && POST_STEPS.includes(r.post.step)) {
+        const upload = Number(r.post.upload);
+        await db.update(jobs).set({ result: JSON.stringify({ ...post, video: Math.max(1, n10(r.post.video)), step: r.post.step, ...(Number.isFinite(upload) ? { upload: Math.max(0, Math.min(100, Math.round(upload))) } : {}) }) }).where(eq(jobs.id, job.id));
+      }
       if (r.done === true) {
         await db.update(jobs).set({ state: r.error ? "error" : "done", error: r.error ? code(r.error) : null, ...(post ? { result: JSON.stringify(post) } : {}) }).where(eq(jobs.id, job.id));
         await db.update(profiles).set({ status: "closed", updatedAt: now() }).where(and(eq(profiles.accountId, job.accountId!), eq(profiles.jobId, job.id), eq(profiles.ownerUserId, device.ownerUserId)));
@@ -627,16 +664,38 @@ export async function sync(device: Device, b: Record<string, unknown>) {
   let capacity = Number.isInteger(b.capacity) ? Math.max(0, Math.min(maxWindows, Number(b.capacity))) : 0;
   let slots = Number.isInteger(b.slots) ? Math.max(0, Math.min(maxWindows + 2, Number(b.slots))) : 1;
   const openProfiles = new Set(allow.map(p => p.accountId));
+  const WORK = ['post', 'hide', 'feed'];
+  // One piece of work per account at a time: a queued post / hide / feed waits until the one already
+  // running on that account ends, then continues in the same window (no close + reopen).
+  const working = new Set(candidates.filter(j => WORK.includes(j.kind) && ['claimed', 'running'].includes(j.state)).map(j => j.accountId));
+  const needsWindow = (j: typeof candidates[number]) => j.kind === 'open' || (WORK.includes(j.kind) && !openProfiles.has(j.accountId!));
   const picked: typeof candidates = [];
   for (const j of candidates.filter(j => j.kind === 'close').concat(candidates.filter(j => j.kind !== 'close'))) {
     if (known.includes(j.id)) continue;
     if (j.kind === 'close') { picked.push(j); continue; } // closing never waits for a free slot
     if (slots <= 0) continue;
+    if (WORK.includes(j.kind) && j.state === 'queued' && working.has(j.accountId)) continue;
     // Opening a window (open, or Ẩn bài / Lướt feed / Đăng bài without an open window) needs a free window.
-    const opens = j.kind === 'open' || ((j.kind === 'hide' || j.kind === 'feed' || j.kind === 'post') && !openProfiles.has(j.accountId!));
+    const opens = needsWindow(j);
     if (opens && capacity <= 0) continue;
     if (picked.some(p => p.accountId !== null && p.accountId === j.accountId)) continue; // one job per account per round
     picked.push(j); slots--; if (opens) capacity--;
+  }
+  // Windows kept open after posting (an `open` marked auto) are given up only when another account
+  // is waiting for a window: close the longest-open idle ones (no other job of that account active).
+  // Windows the user opened themselves are never closed here.
+  // Counted per account: a new account's `open` + its post need ONE window between them.
+  const waiting = new Set(candidates.filter(j => j.state === 'queued' && !known.includes(j.id) && !picked.includes(j) && needsWindow(j)).map(j => j.accountId)).size;
+  // Windows already on their way to closing will free their slots: don't close more for them.
+  const freeing = candidates.filter(j => j.kind === 'close').length;
+  if (waiting - freeing > 0 && capacity <= 0) {
+    const byId = new Map(candidates.map(j => [j.id, j]));
+    const isAuto = (payload: string | null) => { try { return JSON.parse(payload ?? '{}').auto === true; } catch { return false; } };
+    const idle = allow.map(p => ({ p, owner: p.jobId ? byId.get(p.jobId) : undefined }))
+      .filter(x => x.owner?.kind === 'open' && isAuto(x.owner.payload) && !candidates.some(j => j.accountId === x.p.accountId && j.id !== x.owner!.id))
+      .sort((a, b) => a.owner!.createdAt - b.owner!.createdAt).slice(0, waiting - freeing);
+    for (const x of idle) await db.insert(jobs).values({ id: uuid(), ownerUserId: device.ownerUserId, deviceId: device.id, kind: 'close', accountId: x.p.accountId,
+      proxyId: null, payload: JSON.stringify({ auto: true }), configKey: x.owner!.configKey, autofill: 0, createdAt: now(), expiresAt: now() + 600 });
   }
   const handed: Array<{ id: string; kind: string }> = [];
   for (const next of picked) {

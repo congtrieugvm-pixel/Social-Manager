@@ -4,6 +4,7 @@ import { AppWindow, EyeOff, Play, Square, Layers } from 'lucide-react';
 import { confirmDialog } from '@/app/_components/notify';
 import type { dashboard } from '@/lib/browser-service';
 import styles from './manager.module.css';
+import { parsePostProgress, postProgressText } from '@/lib/post-progress';
 
 type Data = Awaited<ReturnType<typeof dashboard>>;
 type Act = (route: string, body: unknown) => Promise<void>;
@@ -21,6 +22,17 @@ function hideProgress(result: string | null) {
   try { const r = JSON.parse(result) as { changed: number; skipped: number; message?: string }; return `${r.changed} đã ẩn · ${r.skipped} vốn riêng tư${r.message ? ` · ${r.message}` : ''}`; } catch { return null; }
 }
 
+/** Live progress of a running post: "Đăng video 2/3 · Đang tải lên 35%" with an upload bar. */
+function PostLive({ result }: { result: string | null }) {
+  const p = parsePostProgress(result);
+  const text = postProgressText('running', p);
+  const pct = p?.step === 'upload' && typeof p.upload === 'number' ? p.upload : null;
+  return <span className={styles.postLive}>
+    <small>{text}</small>
+    {pct !== null && <span className={styles.postBar} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-label="Tải video lên"><span style={{ width: `${pct}%` }} /></span>}
+  </span>;
+}
+
 /** Every browser window/profile with what it is doing, plus how many may run at once per machine. */
 export default function WindowsPanel({ data, deviceId, busy, act }: { data: Data | undefined; deviceId: string; busy: boolean; act: Act }) {
   const [filter, setFilter] = useState<Filter>('active');
@@ -32,8 +44,11 @@ export default function WindowsPanel({ data, deviceId, busy, act }: { data: Data
     const names = new Map(data.windows.map(w => [w.accountId, w.username]));
     return data.profiles.filter(p => p.status !== 'revoked').map(p => {
       const jobs = data.jobs.filter(j => j.accountId === p.accountId);
-      const active = jobs.find(j => ACTIVE_JOB.includes(j.state) && j.kind !== 'close' && !(j.kind === 'open' && j.state === 'running'));
-      return { profile: p, username: names.get(p.accountId) ?? `#${p.accountId}`, device: data.devices.find(d => d.id === p.deviceId), active, pending: jobs.filter(j => ['queued', 'claimed'].includes(j.state)) };
+      // What runs in the window now wins over newer jobs queued behind it.
+      const doing = (j: typeof jobs[number]) => j.kind !== 'close' && !(j.kind === 'open' && j.state === 'running');
+      const active = jobs.find(j => j.state === 'running' && doing(j)) ?? jobs.find(j => ACTIVE_JOB.includes(j.state) && doing(j));
+      const waiting = jobs.filter(j => j !== active && j.kind === 'post' && ['queued', 'claimed'].includes(j.state)).length;
+      return { profile: p, username: names.get(p.accountId) ?? `#${p.accountId}`, device: data.devices.find(d => d.id === p.deviceId), active, waiting, pending: jobs.filter(j => ['queued', 'claimed'].includes(j.state)) };
     }).filter(r => filter === 'all' || OPEN.includes(r.profile.status) || r.active)
       .sort((a, b) => Number(OPEN.includes(b.profile.status)) - Number(OPEN.includes(a.profile.status)) || b.profile.updatedAt - a.profile.updatedAt);
   }, [data, filter]);
@@ -109,7 +124,12 @@ export default function WindowsPanel({ data, deviceId, busy, act }: { data: Data
         <td><input type="checkbox" aria-label={`Chọn @${r.username}`} checked={selected.includes(p.accountId)} onChange={e => setSelected(s => e.target.checked ? [...s, p.accountId] : s.filter(id => id !== p.accountId))} /></td>
         <td><b>@{r.username}</b></td>
         <td><span className={`${styles.badge} ${styles[tone(p.status)]}`}>{statusLabel[p.status] ?? p.status}</span></td>
-        <td>{r.active ? <><span className={`${styles.badge} ${styles.warn}`}>{jobLabel[r.active.kind] ?? r.active.kind} · {stateLabel[r.active.state] ?? r.active.state}</span>{r.active.kind === 'hide' && hideProgress(r.active.result) && <small>{hideProgress(r.active.result)}</small>}</> : <small>—</small>}</td>
+        <td>{r.active ? <>
+          <span className={`${styles.badge} ${styles.warn}`}>{jobLabel[r.active.kind] ?? r.active.kind} · {stateLabel[r.active.state] ?? r.active.state}</span>
+          {r.active.kind === 'hide' && hideProgress(r.active.result) && <small>{hideProgress(r.active.result)}</small>}
+          {r.active.kind === 'post' && r.active.state === 'running' && <PostLive result={r.active.result} />}
+          {r.waiting > 0 && <small>+{r.waiting} lượt đăng đang chờ trong cửa sổ này</small>}
+        </> : <small>—</small>}</td>
         <td>{r.device?.name ?? '—'}<small>{r.device ? (online(r.device.id) ? 'Online' : 'Offline') : ''}</small></td>
         <td><small>{p.proxyLabel}</small></td>
         <td><small>{new Date(p.updatedAt * 1000).toLocaleString('vi-VN')}</small></td>

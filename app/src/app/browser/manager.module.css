@@ -37,6 +37,10 @@
 .neutral { color:var(--muted); background:var(--bg-2); border-color:var(--line); }
 .good { color:var(--accent); background:var(--accent-soft); }
 .warn { color:var(--warn); background:color-mix(in srgb,var(--warn) 10%,transparent); }
+.postLive { display:flex; flex-direction:column; gap:4px; margin-top:4px; min-width:160px; }
+.postBar { display:block; height:4px; border-radius:999px; background:var(--bg-2); overflow:hidden; }
+.postBar > span { display:block; height:100%; background:var(--accent); border-radius:inherit; transition:width .4s ease; }
+@media (prefers-reduced-motion: reduce) { .postBar > span { transition:none; } }
 .danger { color:var(--danger); background:var(--danger-soft); }
 .filters { display:flex; flex-wrap:wrap; gap:16px; align-items:end; margin-bottom:20px; }
 .search { display:flex; align-items:center; gap:10px; flex:1; min-width:220px; }

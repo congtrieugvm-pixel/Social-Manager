@@ -16,7 +16,7 @@ export interface MailLogin { email?: string; mailPassword?: string | null; recov
 export interface Job extends MailLogin { id: string; kind: string; ownerId: number; expiresAt: number; accountId?: number; profileId?: string; username?: string; password?: string | null; twofa?: string | null; autofill?: boolean; folder?: string; caption?: string; proxy?: { server: string; username?: string; password?: string } | null; reuse?: boolean; durationMs?: number; likeRate?: number; scheduleAt?: number; scheduleAts?: Array<number | null>; deleteAfter?: boolean; shared?: boolean }
 /** A mailbox OAuth token captured during this login, to be stored on the account. */
 export interface MailCapture { refreshToken: string; clientId: string }
-export interface Report { jobId: string; profileId?: string; status?: string; done?: boolean; ip?: string; latency?: number; error?: string; mail?: MailCapture; twofaSecret?: string; hide?: { changed: number; skipped: number; scanned: number; message: string; status?: string; errorCode?: string }; feed?: { watched: number; liked: number; message: string; status?: string; errorCode?: string }; post?: { posted: number; total: number; error?: string }; handle?: string; login?: string }
+export interface Report { jobId: string; profileId?: string; status?: string; done?: boolean; ip?: string; latency?: number; error?: string; mail?: MailCapture; twofaSecret?: string; hide?: { changed: number; skipped: number; scanned: number; message: string; status?: string; errorCode?: string }; feed?: { watched: number; liked: number; message: string; status?: string; errorCode?: string }; post?: { posted: number; total: number; error?: string; video?: number; step?: string; upload?: number }; handle?: string; login?: string }
 export interface Session { context: BrowserContext; job: Job; inspect: () => Promise<string>; close: () => Promise<void>; login?: LoginOutcome; mailCapture?: MailCapture; handle?: string }
 /** The account's one window: every job works in its first open page, so no extra windows pop up
  *  (in Camoufox/Firefox a new page is a new window). A new page only if the window has none. */
@@ -75,7 +75,11 @@ export async function openSession(origin: string, job: Job, operation: Operation
       // so they came out as coloured stripes. Without the cover the pixels are right, and Firefox's
       // own canvas randomization still makes the canvas hash differ every session (verified), so
       // accounts on this PC are not linked by it.
-      canvas_noise: false });
+      canvas_noise: false,
+      // The page follows the real window size (not a fixed 1280x720), so the windows can be tiled
+      // neatly on screen without cutting pages off. TikTok Studio keeps a 1280 px minimum layout and
+      // scrolls instead, so the automation still finds its controls (verified at 944 and 624 px).
+      noViewport: true });
     const ownedContext = context;
     ownedContext.on('close', () => { closed = true; void unlink(lock).catch(() => {}); });
     await operation.own(() => ownedContext.close());

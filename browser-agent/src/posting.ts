@@ -64,7 +64,10 @@ async function takeLock(lock: string): Promise<boolean> {
   return false;
 }
 
-export async function postVideo(origin: string, session: Session, job: Job, operation: Operation) {
+/** What a post is doing right now, for the web ("Đăng video 2/3 · Đang tải lên 35%"). */
+export type PostStep = 'window' | 'login' | 'open' | 'file' | 'caption' | 'schedule' | 'upload' | 'submit' | 'confirm';
+export type PostProgress = { step: PostStep; upload?: number };
+export async function postVideo(origin: string, session: Session, job: Job, operation: Operation, onProgress?: (p: PostProgress) => void) {
   operation.check();
   if (await session.inspect() !== 'logged_in') throw new Error('POST_MANUAL');
   const item = await reserveVideo(origin, job);
@@ -72,37 +75,39 @@ export async function postVideo(origin: string, session: Session, job: Job, oper
   const page = await mainPage(session.context);
   let submitted = false;
   let step = 'open upload page';
+  const at = (s: string, code: PostStep) => { step = s; onProgress?.({ step: code }); };
+  onProgress?.({ step: 'open' });
   try {
     await page.goto(inEnglish('https://www.tiktok.com/tiktokstudio/upload'), { waitUntil: 'domcontentloaded', timeout: 45000 });
     operation.check();
     // TikTok Studio has no site profile-icon to read, so identity was proven at session open
     // (session.inspect on the main tab). Here, only guard against a logged-out redirect.
     if (new URL(page.url()).pathname.startsWith('/login')) throw new Error('POST_MANUAL');
-    step = 'choose video file';
+    at('choose video file', 'file');
     const input = page.locator('input[type="file"]').first();
     await input.waitFor({ state: 'attached', timeout: 30000 });
     await input.setInputFiles(item.video);
-    step = 'caption';
+    at('caption', 'caption');
     const caption = page.locator('[contenteditable="true"]').first();
     await caption.waitFor({ timeout: 90000 });
     await caption.fill(job.caption || basename(item.video, extname(item.video)));
     await dismissOverlays(page);
-    step = 'schedule';
+    at('schedule', 'schedule');
     // Scheduled post: switch to Schedule and set the date/time BEFORE submitting. If the schedule
     // controls can't be set with confidence, fail safe (never post now instead of scheduling).
     const scheduling = typeof job.scheduleAt === 'number' && job.scheduleAt > 0;
     if (scheduling && !(await setSchedule(page, job.scheduleAt!, operation))) throw new Error('POST_SCHEDULE_MANUAL');
     // The submit button keeps data-e2e="post_video_button" whether its label reads Post or Schedule.
-    step = 'wait for upload';
+    at('wait for upload', 'upload');
     const button = page.locator('[data-e2e="post_video_button"]').first();
     await button.waitFor({ timeout: 90000 });
-    await waitForUpload(page, button, operation);
+    await waitForUpload(page, button, operation, pct => onProgress?.({ step: 'upload', upload: pct }));
     operation.check();
     // Re-verify identity on the main-site tab (Studio can't show it) and that TikTok finished processing.
     if (new URL(page.url()).pathname.startsWith('/login') || await session.inspect() !== 'logged_in' || !await button.isEnabled()) throw new Error('POST_MANUAL');
     await dismissOverlays(page);
     // Persist before clicking. A crash/unknown result must never post the same file again automatically.
-    step = 'click Post';
+    at('click Post', 'submit');
     await saveJson(item.receipt, { jobId: job.id, state: 'submitting', file: basename(item.video) });
     operation.check(); submitted = true;
     // A click that times out was never delivered (something covered the button): close what covers
@@ -113,7 +118,7 @@ export async function postVideo(origin: string, session: Session, job: Job, oper
       try { await button.click({ timeout: 10000 }); }
       catch (e) { submitted = false; throw e; }
     }
-    step = 'wait for TikTok confirmation';
+    at('wait for TikTok confirmation', 'confirm');
     // Success = either TikTok's confirmation text, or it leaves the upload form for the content
     // manager (post-now and scheduled both redirect there; a live post shows the new item at top).
     const confirmed = page.getByText(/has been posted|Video posted|đã được đăng|Đã đăng video|has been scheduled|đã được lên lịch|scheduled for/i).first().waitFor({ timeout: 60000 });
@@ -145,7 +150,7 @@ const UPLOAD_STALL_MS = 5 * 60_000;  // …but give up when its progress stops m
 const UPLOAD_FAILED_TEXT = /Couldn.t upload|Upload failed|Không thể tải lên|Tải lên thất bại/i;
 /** TikTok enables Post once the upload and processing are done. Wait while the upload progresses;
  *  when TikTok says the upload failed, press its Retry (3 times at most). */
-export async function waitForUpload(page: Page, button: { isEnabled: () => Promise<boolean> }, operation: Operation) {
+export async function waitForUpload(page: Page, button: { isEnabled: () => Promise<boolean> }, operation: Operation, onUpload?: (pct: number) => void) {
   const started = Date.now();
   let lastProgress = '', lastMove = Date.now(), retries = 0;
   while (!(await button.isEnabled().catch(() => false))) {
@@ -160,7 +165,7 @@ export async function waitForUpload(page: Page, button: { isEnabled: () => Promi
     }
     // The upload card shows "35.09%": any change counts as progress.
     const progress = await page.evaluate(() => (document.body.innerText.match(/\b(\d{1,3}(?:\.\d+)?)%/) || [])[1] ?? '').catch(() => '');
-    if (progress !== lastProgress) { lastProgress = progress; lastMove = Date.now(); }
+    if (progress !== lastProgress) { lastProgress = progress; lastMove = Date.now(); const pct = Number(progress); if (progress && Number.isFinite(pct)) onUpload?.(Math.min(100, Math.round(pct))); }
     if (Date.now() - lastMove > UPLOAD_STALL_MS || Date.now() - started > UPLOAD_LIMIT_MS) throw new Error('UPLOAD_FAILED');
     await sleep(2000);
   }

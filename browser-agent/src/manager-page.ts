@@ -54,6 +54,12 @@ main { padding:20px 22px 40px; }
 .foot .btn { min-height:30px; padding:0 10px; font-size:12px; }
 .empty { display:grid; place-items:center; gap:6px; text-align:center; padding:90px 20px; color:var(--muted); }
 .empty b { color:var(--ink); font-size:15px; }
+.arr { display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.check { display:inline-flex; align-items:center; gap:6px; font-size:13px; color:var(--muted); cursor:pointer; user-select:none; }
+.check input { width:16px; height:16px; accent-color:var(--accent); cursor:pointer; }
+.toast { position:fixed; right:18px; bottom:18px; padding:9px 14px; border-radius:9px; background:var(--ink); color:var(--paper); font-size:13px; box-shadow:var(--shadow); opacity:0; transform:translateY(6px); transition:opacity .2s, transform .2s; pointer-events:none; }
+.toast.show { opacity:1; transform:none; }
+@media (prefers-reduced-motion: reduce) { .toast { transition:none; } }
 .banner { margin:0 0 16px; padding:10px 14px; border-radius:9px; background:var(--warn-soft); color:var(--warn); font-size:13px; display:none; }
 </style>
 </head>
@@ -62,8 +68,15 @@ main { padding:20px 22px 40px; }
   <h1>Browser Manager</h1>
   <span class="count" id="count"><span class="dot"></span><span><b id="used">0</b>/<span id="max">–</span> luồng</span><span id="opening"></span></span>
   <span class="spacer"></span>
-  <div class="seg" role="group" aria-label="Cỡ ô">
-    <button data-size="280px">Nhỏ</button><button data-size="380px">Vừa</button><button data-size="560px">Lớn</button>
+  <div class="arr" role="group" aria-label="Sắp xếp cửa sổ trình duyệt">
+    <button class="btn primary" id="arrange" disabled title="Đặt các cửa sổ trình duyệt thật thành lưới gọn trên màn hình">Sắp xếp cửa sổ</button>
+    <div class="seg" role="group" aria-label="Số cột khi sắp xếp" id="cols">
+      <button data-cols="0">Tự động</button><button data-cols="2">2 cột</button><button data-cols="3">3 cột</button><button data-cols="4">4 cột</button>
+    </div>
+    <label class="check" title="Tự xếp lại mỗi khi có cửa sổ mở hoặc đóng (kể cả khi bảng này đang đóng)"><input type="checkbox" id="auto">Tự sắp xếp</label>
+  </div>
+  <div class="seg" role="group" aria-label="Cỡ ô xem trước" id="sizes">
+    <button data-size="280px">Nhỏ</button><button data-size="380px">Vừa</button><button data-size="560px">Lớn</button><button data-size="760px">Rất lớn</button>
   </div>
   <button class="btn danger" id="closeAll" disabled>Đóng tất cả</button>
 </header>
@@ -85,9 +98,32 @@ main { padding:20px 22px 40px; }
   // Tile size (remembered on this PC).
   var size = '380px';
   try { size = localStorage.getItem('bm-size') || size; } catch (e) {}
-  function setSize(v) { size = v; document.documentElement.style.setProperty('--tile', v); document.querySelectorAll('.seg button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.size === v)); }); try { localStorage.setItem('bm-size', v); } catch (e) {} }
-  document.querySelectorAll('.seg button').forEach(function (b) { b.onclick = function () { setSize(b.dataset.size); }; });
+  function setSize(v) { size = v; document.documentElement.style.setProperty('--tile', v); document.querySelectorAll('#sizes button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.size === v)); }); try { localStorage.setItem('bm-size', v); } catch (e) {} }
+  document.querySelectorAll('#sizes button').forEach(function (b) { b.onclick = function () { setSize(b.dataset.size); }; });
   setSize(size);
+
+  // Arranging the real browser windows (settings live in the agent, on this PC).
+  var toastEl = document.createElement('div'); toastEl.className = 'toast'; toastEl.setAttribute('role', 'status'); document.body.append(toastEl);
+  var toastTimer;
+  function toast(text) { toastEl.textContent = text; toastEl.className = 'toast show'; clearTimeout(toastTimer); toastTimer = setTimeout(function () { toastEl.className = 'toast'; }, 2600); }
+  var arrange = { auto: false, cols: 0 };
+  function showArrange() {
+    document.querySelectorAll('#cols button').forEach(function (b) { b.setAttribute('aria-pressed', String(Number(b.dataset.cols) === arrange.cols)); });
+    document.getElementById('auto').checked = arrange.auto;
+  }
+  function sendArrange(params) {
+    var btn = document.getElementById('arrange'); btn.disabled = true; btn.textContent = 'Đang sắp xếp…';
+    return fetch('/api/arrange' + q + params, { method: 'POST' }).then(function (r) { return r.ok ? r.json() : null; }, function () { return null; }).then(function (r) {
+      btn.textContent = 'Sắp xếp cửa sổ'; btn.disabled = !Object.keys(tiles).length;
+      if (!r) { toast('Không sắp xếp được cửa sổ'); return; }
+      arrange = { auto: r.auto, cols: r.cols }; showArrange();
+      toast(r.arranged ? 'Đã xếp ' + r.arranged + ' cửa sổ' : 'Chưa tìm thấy cửa sổ trình duyệt nào');
+    });
+  }
+  fetch('/api/arrange' + q, { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (s) { if (s) { arrange = s; showArrange(); } }).catch(function () {});
+  document.getElementById('arrange').onclick = function () { sendArrange(''); };
+  document.querySelectorAll('#cols button').forEach(function (b) { b.onclick = function () { sendArrange('&cols=' + b.dataset.cols); }; });
+  document.getElementById('auto').onchange = function () { sendArrange('&auto=' + (this.checked ? '1' : '0')); };
 
   function ago(ms) { var s = Math.max(0, Math.round(ms / 1000)); if (s < 60) return s + 's'; if (s < 3600) return Math.floor(s / 60) + ' phút'; return Math.floor(s / 3600) + ' giờ ' + Math.floor((s % 3600) / 60) + ' phút'; }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
@@ -161,6 +197,7 @@ main { padding:20px 22px 40px; }
       document.getElementById('opening').textContent = s.opening ? '· ' + s.opening + ' đang mở' : '';
       document.getElementById('count').className = 'count' + (s.tiles.length ? ' live' : '');
       document.getElementById('closeAll').disabled = !s.tiles.length;
+      if (document.getElementById('arrange').textContent === 'Sắp xếp cửa sổ') document.getElementById('arrange').disabled = !s.tiles.length;
       var seen = {};
       s.tiles.forEach(function (t) {
         seen[t.profileId] = true;

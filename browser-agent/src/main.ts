@@ -11,14 +11,14 @@ import { settings, saveSettings, validateOrigin, root, siteKey, saveJson, type S
 import { openSession, checkProxy, type Job, type Report, type Session } from './browser.js';
 import { Operation } from './operation.js';
 import { readPassword } from './password.js';
-import { postVideo } from './posting.js';
+import { postVideo, type PostProgress } from './posting.js';
 import { opensOwnWindow } from './jobs.js';
 import { hidePosts, waitForLogin, type HideProgress } from './hide.js';
 import { browseFeed, type FeedProgress } from './feed.js';
-import { startManager, openManagerWindow, ensureShortcut, type Tile } from './manager.js';
+import { startManager, openManagerWindow, ensureShortcut, arrangeWindows, readArrange, type Tile } from './manager.js';
 import { ensureAutostart, disableAutostart, EXIT_NO_RESTART } from './autostart.js';
 
-const VERSION = '1.0.20';
+const VERSION = '1.0.21';
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function api<T>(s: Pick<Settings, 'origin'> & Partial<Settings>, route: string, body: unknown): Promise<T> {
   const payload = JSON.stringify(body).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
@@ -128,9 +128,18 @@ async function run() {
   let allowed = new Set<string>();
   const stopFile = join(root, 'stop'); await unlink(stopFile).catch(() => {});
   await writeFile(join(root, 'running.pid'), String(process.pid));
+  // "Tự sắp xếp" (Browser Manager): re-tile the windows shortly after one opens or closes.
+  let arrangeTimer: ReturnType<typeof setTimeout> | undefined;
+  const scheduleArrange = () => {
+    clearTimeout(arrangeTimer);
+    arrangeTimer = setTimeout(() => { void readArrange().then(cfg => {
+      const ids = [...sessions.keys()].sort((a, b) => (openedAt.get(a) ?? 0) - (openedAt.get(b) ?? 0));
+      if (cfg.auto && ids.length) return arrangeWindows(ids, cfg.cols);
+    }).catch(() => {}); }, 1500);
+  };
   async function close(id: string) {
     const session = sessions.get(id); if (!session) return;
-    try { await session.close(); sessions.delete(id); for (const k of [id, `${id}:handle`, `${id}:login`]) mailReported.delete(k); reports.set(session.job.id, { jobId: session.job.id, profileId: id, status: 'closed' }); }
+    try { await session.close(); sessions.delete(id); scheduleArrange(); for (const k of [id, `${id}:handle`, `${id}:login`]) mailReported.delete(k); reports.set(session.job.id, { jobId: session.job.id, profileId: id, status: 'closed' }); }
     catch { console.error('PROFILE_BUSY: Khong dong duoc cua so; ho so van bi khoa.'); }
   }
   const cancelProfile = async (id: string) => { for (const r of running.values()) if (r.profileId === id) await r.operation.cancel().catch(() => {}); };
@@ -152,16 +161,22 @@ async function run() {
     opening++;
     try {
       await startGate(); task.check();
-      const session = await openSession(s.origin, job, task); sessions.set(job.profileId!, session); openedAt.set(job.profileId!, Date.now());
+      const session = await openSession(s.origin, job, task); sessions.set(job.profileId!, session); openedAt.set(job.profileId!, Date.now()); scheduleArrange();
       return session;
     } finally { opening--; }
   }
   async function execute(job: Job) {
     const task = new Operation(() => !stopped && Date.now() - lastLease <= 90000 && (!job.profileId || allowed.has(job.profileId)));
-    // One job per browser profile at a time.
-    if (job.profileId && [...running.values()].some(r => r.profileId === job.profileId)) {
-      reports.set(job.id, { jobId: job.id, profileId: job.profileId, status: 'error', done: true, error: 'PROFILE_BUSY' });
-      job.password = null; job.twofa = null; return;
+    // One job per browser profile at a time. An `open` still launching this profile's window is
+    // waited for (a post queued right behind it then works in that same window); anything else
+    // already running on the profile is PROFILE_BUSY.
+    if (job.profileId) {
+      const until = Date.now() + 180_000;
+      while ([...running.values()].some(r => r.profileId === job.profileId && r.kind === 'open') && Date.now() < until && !stopped) await sleep(1000);
+      if ([...running.values()].some(r => r.profileId === job.profileId)) {
+        reports.set(job.id, { jobId: job.id, profileId: job.profileId, status: 'error', done: true, error: 'PROFILE_BUSY' });
+        job.password = null; job.twofa = null; return;
+      }
     }
     running.set(job.id, { operation: task, profileId: job.profileId, kind: job.kind, startedAt: Date.now() });
     try {
@@ -171,18 +186,24 @@ async function run() {
       if (job.kind === 'post') {
         // Reuse the account's open window, or open its profile like an `open` job: the saved login
         // is used, or it logs in. No need to open the browser before posting.
-        let session = sessions.get(job.profileId!);
-        if (!session) { if (job.reuse) throw new Error('POST_MANUAL'); session = await openWindow(job, task); }
-        const active = session;
-        await task.own(() => active.close());
-        try { await waitForLogin(active, task, () => {}); }
-        catch (e) { throw e instanceof Error && e.message === 'HIDE_MANUAL' ? new Error('POST_MANUAL') : e; }
         // Post N videos in this one open session (each reserves the next unused file); scheduleAts
         // holds one time per post (null = post now). Old payloads carry a single scheduleAt.
         const times = Array.isArray(job.scheduleAts) && job.scheduleAts.length ? job.scheduleAts : [job.scheduleAt ?? null];
-        let posted = 0; let lastError: unknown;
+        let posted = 0, video = 0; let lastError: unknown;
+        // Live progress for the web ("Đăng video 2/3 · Đang tải lên 35%"); the final report below
+        // replaces it (same key).
+        const progress = (p: PostProgress) => reports.set(`${job.id}:post`, { jobId: job.id,
+          post: { posted, total: times.length, video: Math.max(1, video), step: p.step, ...(p.upload != null ? { upload: p.upload } : {}) } });
+        let session = sessions.get(job.profileId!);
+        if (!session) { if (job.reuse) throw new Error('POST_MANUAL'); progress({ step: 'window' }); session = await openWindow(job, task); }
+        const active = session;
+        await task.own(() => active.close());
+        progress({ step: 'login' });
+        try { await waitForLogin(active, task, () => {}); }
+        catch (e) { throw e instanceof Error && e.message === 'HIDE_MANUAL' ? new Error('POST_MANUAL') : e; }
         for (const when of times) {
-          try { await postVideo(s.origin, active, { ...job, scheduleAt: when ?? undefined }, task); posted++; }
+          video++;
+          try { await postVideo(s.origin, active, { ...job, scheduleAt: when ?? undefined }, task, progress); posted++; }
           catch (e) { lastError = e; break; } // stop on the first failure (e.g. folder ran out)
         }
         if (posted === 0) throw lastError instanceof Error ? lastError : new Error('POST_MANUAL');
@@ -257,7 +278,7 @@ async function run() {
           // How the login went when this window opened (the web shows a green icon for a saved login).
           if (session.login && !mailReported.has(`${id}:login`)) { mailReported.add(`${id}:login`); reports.set(`${session.job.id}:login`, { jobId: session.job.id, login: session.login.result }); }
           // A later window for this profile is a new session: let it report again.
-          if (status === 'closed') { sessions.delete(id); for (const k of [id, `${id}:handle`, `${id}:login`]) mailReported.delete(k); }
+          if (status === 'closed') { sessions.delete(id); scheduleArrange(); for (const k of [id, `${id}:handle`, `${id}:login`]) mailReported.delete(k); }
         }
         const sent = [...reports.values()].slice(0, 25); // the server reads at most 25 per sync
         const knownJobs: string[] = [...sessions.values()].map(session => session.job.id).concat([...reports.keys()], [...running.keys()]);

@@ -6,6 +6,7 @@ import { Clapperboard, EyeOff, Globe, Loader2, Monitor, Play, Send, Square } fro
 import { postJson, safeJson } from "@/lib/req-body";
 import { confirmDialog, notify } from "./notify";
 import { PostDialog } from "./post-dialog";
+import { parsePostProgress, postProgressText } from "@/lib/post-progress";
 
 // Browser actions for the TikTok accounts table: open the account's Camoufox
 // window on a connected Windows machine, close it, or "Ẩn bài" (switch every
@@ -130,7 +131,11 @@ export function useTikTokBrowser(usernames: (id: number) => string | undefined) 
       const open = latest.get(`${id}:open`);
       const feed = latest.get(`${id}:feed`);
       const feedActive = !!feed && ACTIVE.includes(feed.state);
-      const post = latest.get(`${id}:post`);
+      // The post running now (with its live progress) wins over newer ones queued behind it.
+      const posts = state.jobs.filter((j) => j.accountId === id && j.kind === "post");
+      const postRunning = posts.find((j) => j.state === "running");
+      const postsWaiting = posts.filter((j) => ["queued", "claimed"].includes(j.state)).length;
+      const post = postRunning ?? latest.get(`${id}:post`);
       const postActive = !!post && ACTIVE.includes(post.state);
       const pr = parsePost(post);
       const fr = parseFeed(feed);
@@ -148,9 +153,11 @@ export function useTikTokBrowser(usernames: (id: number) => string | undefined) 
           label: hide!.state === "running" ? (r ? `Đang ẩn bài · ${r.changed} đã ẩn` : "Đang ẩn bài") : "Chờ máy ẩn bài",
           detail: r?.message || "Máy Windows rảnh có thể mất 15 giây để nhận lệnh" };
       } else if (postActive) {
+        const live = postProgressText(post!.state, parsePostProgress(post!.result), postRunning && post!.state !== "running" ? 1 : 0);
+        const more = postRunning && postsWaiting ? ` · +${postsWaiting} lượt chờ` : "";
         view = { tone: "warn", busy: true, hasWindow, hiding: false, pendingJobIds,
-          label: post!.state === "running" ? "Đang đăng bài" : "Chờ máy đăng bài",
-          detail: post!.state === "running" ? "Máy Windows đang mở trình duyệt và đăng video" : "Máy rảnh có thể mất 15 giây để nhận lệnh" };
+          label: (live || "Đang đăng bài") + more,
+          detail: post!.state === "running" ? "Đăng trong cửa sổ của tài khoản; cửa sổ giữ mở sau khi đăng xong" : "Máy rảnh có thể mất 15 giây để nhận lệnh" };
       } else if (open && ["queued", "claimed"].includes(open.state)) {
         view = { tone: "warn", busy: true, hasWindow, hiding: false, pendingJobIds, label: "Chờ máy mở trình duyệt" };
       } else if (hasWindow) {
@@ -218,7 +225,7 @@ export function useTikTokBrowser(usernames: (id: number) => string | undefined) 
       });
       if (!ok) return;
     }
-    if (kind === "post" && !versionAtLeast(device.version, [1, 0, 17])) { notify.warn("Cập nhật chương trình Windows lên 1.0.17 để đăng bài tự mở trình duyệt."); return; }
+    if (kind === "post" && !versionAtLeast(device.version, [1, 0, 21])) { notify.warn("Cập nhật chương trình Windows lên 1.0.21 để đăng bài (giữ cửa sổ, đăng tiếp trong cùng cửa sổ)."); return; }
     setSending(kind);
     const failed: string[] = [];
     let sent = 0;

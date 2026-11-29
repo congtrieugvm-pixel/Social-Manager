@@ -255,7 +255,7 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     sync = await s.sync(device, { runId: 'par', capacity: 3, knownJobs: [...known, sync.jobs[0].id] });
     assert.equal(sync.jobs.length, 1);
   });
-  await test('posting scenario: one shared folder, post opens the profile itself, saved login stamped', async () => {
+  await test('posting scenario: shared folder, window kept open and reused, queued posts, room made, saved login', async () => {
     sqlite.exec("INSERT INTO accounts(id,owner_user_id,username,enc_password) VALUES (30,1,'s1',NULL),(31,1,'s2',NULL),(32,1,'s3',NULL)");
     const pair = await s.createPairing(1);
     const enrolled = await s.enroll({ code: pair.code, name: 'posting fixture', version: '1.0.16' });
@@ -274,58 +274,107 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     await assert.rejects(s.saveScenario(2, { id: now, name: 'steal', folder: 'D:\\X', timeMode: 'now', perAccount: 1 }), e => e.status === 404);
 
     // An agent without self-opening posts is told to update.
-    await assert.rejects(s.queue(1, { deviceId: device.id, kind: 'post', ids: [30], scenarioId: now }), e => e.status === 409 && /1\.0\.17/.test(e.message));
-    await s.sync(device, { runId: 'post-run', version: '1.0.17', capacity: 0 });
+    await assert.rejects(s.queue(1, { deviceId: device.id, kind: 'post', ids: [30], scenarioId: now }), e => e.status === 409 && /1\.0\.21/.test(e.message));
+    await s.sync(device, { runId: 'post-run', version: '1.0.21', capacity: 0 });
     device = await s.authenticateDevice(req(enrolled.token));
     await assert.rejects(s.queue(2, { deviceId: device.id, kind: 'post', ids: [30], scenarioId: now }), e => e.status === 404 || e.status === 409);
 
-    // No window open, no folder assigned per account: just accounts + scenario.
+    // No window open, no folder per account: just accounts + scenario. Each account gets an auto
+    // `open` (it owns the window, which stays after posting) and then the post.
     const queued = await s.queue(1, { deviceId: device.id, kind: 'post', ids: [30, 31], scenarioId: now });
     assert.equal(queued.results.every(r => r.ok), true);
-    assert.equal((await s.queue(1, { deviceId: device.id, kind: 'post', ids: [30], scenarioId: now })).results[0].ok, false, 'one active post per account');
-    let sync = await s.sync(device, { runId: 'post-run', capacity: 0, slots: 4 });
-    assert.equal(sync.jobs.length, 0, 'a post that must open a window waits for a free one');
-    sync = await s.sync(device, { runId: 'post-run', capacity: 2, slots: 4 });
+    const waitingKinds = id => row('browser_jobs').filter(j => j.account_id === id && ['queued', 'claimed', 'running'].includes(j.state)).map(j => j.kind).sort();
+    assert.deepEqual(waitingKinds(30), ['open', 'post']);
+    // Posting again while it is posting is not refused: it queues behind, in the same window.
+    assert.equal((await s.queue(1, { deviceId: device.id, kind: 'post', ids: [30], scenarioId: now })).results[0].ok, true);
+    assert.deepEqual(waitingKinds(30), ['open', 'post', 'post'], 'no second window for the same account');
+    let sync = await s.sync(device, { runId: 'post-run', capacity: 0, slots: 6 });
+    assert.equal(sync.jobs.length, 0, 'opening the windows waits for free slots');
+    sync = await s.sync(device, { runId: 'post-run', capacity: 2, slots: 6 });
+    assert.deepEqual(sync.jobs.map(j => j.kind), ['open', 'open'], 'the windows open first');
+    const opens = [];
+    for (const j of sync.jobs) opens.push(await s.claim(device, j.id));
+    const oa = opens.find(o => o.accountId === 30), ob = opens.find(o => o.accountId === 31);
+    const known = [oa.id, ob.id];
+    // Next round: each account's first post, inside the window its `open` owns (no credentials).
+    // Signing in stamps the saved login; a failed login clears it.
+    sync = await s.sync(device, { runId: 'post-run', capacity: 0, slots: 6, knownJobs: known, reports: [
+      { jobId: oa.id, profileId: oa.profileId, status: 'logged_in' },
+      { jobId: ob.id, profileId: ob.profileId, status: 'unverified' }, { jobId: ob.id, login: 'rejected' },
+    ] });
     assert.deepEqual(sync.jobs.map(j => j.kind), ['post', 'post']);
-    const [a, b] = [await s.claim(device, sync.jobs[0].id), await s.claim(device, sync.jobs[1].id)];
-    assert.equal(a.reuse, false); assert.ok(a.profileId);
+    const posts = [];
+    for (const j of sync.jobs) posts.push(await s.claim(device, j.id));
+    const a = posts.find(p => p.accountId === 30), b = posts.find(p => p.accountId === 31);
+    known.push(a.id, b.id);
+    assert.equal(a.reuse, true); assert.equal(a.password, null); assert.equal(a.proxy, null);
     assert.equal(a.folder, 'D:\\Shared'); assert.equal(a.shared, true); assert.equal(a.deleteAfter, true);
     assert.deepEqual(a.scheduleAts, [null, null], 'post now: two videos per account');
-    const known = [a.id, b.id];
-    // Signing in stamps the saved login; a failed login clears it.
-    await s.sync(device, { runId: 'post-run', capacity: 0, knownJobs: known, reports: [
-      { jobId: a.id, profileId: a.profileId, status: 'logged_in' },
-      { jobId: b.id, profileId: b.profileId, status: 'unverified' }, { jobId: b.id, login: 'rejected' },
-    ] });
     const prof = id => row('browser_profiles').find(p => p.account_id === id);
     assert.ok(prof(30).logged_in_at > 0); assert.equal(prof(31).logged_in_at, null);
     const state = await s.browserState(1);
     assert.ok(state.profiles.find(p => p.accountId === 30).loggedInAt > 0, 'the accounts tab sees the saved login');
-    // Done: result kept, its own window released, saved login kept.
-    sync = await s.sync(device, { runId: 'post-run', capacity: 0, knownJobs: known, reports: [{ jobId: a.id, done: true, post: { posted: 2, total: 2, caption: 'x' } }] });
+    // Account 30's second post waits while its first one runs.
+    sync = await s.sync(device, { runId: 'post-run', capacity: 0, slots: 6, knownJobs: known });
+    assert.equal(sync.jobs.length, 0, 'one piece of work per account at a time');
+    // Live progress is kept for the web; junk steps are ignored.
+    await s.sync(device, { runId: 'post-run', capacity: 0, knownJobs: known, reports: [{ jobId: a.id, post: { posted: 0, total: 2, video: 1, step: 'upload', upload: 35.4, caption: 'x' } }] });
+    assert.deepEqual(JSON.parse(row('browser_jobs').find(j => j.id === a.id).result), { posted: 0, total: 2, video: 1, step: 'upload', upload: 35 });
+    await s.sync(device, { runId: 'post-run', capacity: 0, knownJobs: known, reports: [{ jobId: a.id, post: { posted: 0, total: 2, step: '<script>' } }] });
+    assert.equal(JSON.parse(row('browser_jobs').find(j => j.id === a.id).result).step, 'upload');
+    // Done: result kept, and the window STAYS open (its `open` owns it).
+    sync = await s.sync(device, { runId: 'post-run', capacity: 0, slots: 6, knownJobs: known, reports: [{ jobId: a.id, done: true, post: { posted: 2, total: 2, caption: 'x' } }] });
     const doneJob = row('browser_jobs').find(j => j.id === a.id);
     assert.equal(doneJob.state, 'done'); assert.deepEqual(JSON.parse(doneJob.result), { posted: 2, total: 2 });
-    assert.equal(prof(30).status, 'closed'); assert.ok(prof(30).logged_in_at > 0);
-    assert.equal(sync.allowed.includes(a.profileId), false);
+    assert.equal(prof(30).status, 'logged_in', 'posting does not close the window'); assert.ok(sync.allowed.includes(oa.profileId));
+    // …and account 30's queued post continues in that same window.
+    sync = await s.sync(device, { runId: 'post-run', capacity: 0, slots: 6, knownJobs: known });
+    const next = await s.claim(device, sync.jobs.find(j => j.kind === 'post').id);
+    assert.equal(next.accountId, 30); assert.equal(next.reuse, true);
+    known.push(next.id);
+    await s.sync(device, { runId: 'post-run', capacity: 0, knownJobs: known, reports: [{ jobId: next.id, done: true, post: { posted: 2, total: 2 } }, { jobId: b.id, done: true, post: { posted: 2, total: 2 } }] });
 
-    // A fixed time of day: the next one, accounts 1 min apart, posts 10 min apart.
+    // All slots in use and another account waits: the longest-open IDLE auto window is closed for it
+    // (exactly one window for the account's open + post). A fixed time of day: the next one.
     const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
     await s.queue(1, { deviceId: device.id, kind: 'post', ids: [32], scenarioId: timed, dayEpoch: Math.floor(midnight.getTime() / 1000) });
-    sync = await s.sync(device, { runId: 'post-run', capacity: 1, slots: 4, knownJobs: known });
+    sync = await s.sync(device, { runId: 'post-run', capacity: 0, slots: 6, knownJobs: known });
+    const closes = row('browser_jobs').filter(j => j.device_id === device.id && j.kind === 'close' && ['queued', 'claimed'].includes(j.state));
+    assert.equal(closes.length, 1, 'one window freed for the waiting account');
+    assert.ok([30, 31].includes(closes[0].account_id));
+    sync = await s.sync(device, { runId: 'post-run', capacity: 0, slots: 6, knownJobs: known });
+    assert.deepEqual(sync.jobs.map(j => j.kind), ['close'], 'closing never waits for a slot');
+    sync = await s.sync(device, { runId: 'post-run', capacity: 0, slots: 6, knownJobs: [...known, sync.jobs[0].id] });
+    assert.equal(row('browser_jobs').filter(j => j.device_id === device.id && j.kind === 'close').length, 1, 'no second close while one is on its way');
+    sync = await s.sync(device, { runId: 'post-run', capacity: 1, slots: 6, knownJobs: known });
+    const o32 = await s.claim(device, sync.jobs.find(j => j.kind === 'open').id);
+    known.push(o32.id);
+    sync = await s.sync(device, { runId: 'post-run', capacity: 0, slots: 6, knownJobs: known });
     const t = await s.claim(device, sync.jobs.find(j => j.kind === 'post').id);
+    known.push(t.id);
     assert.equal(t.scheduleAts.length, 2); assert.equal(t.scheduleAts[1] - t.scheduleAts[0], 600);
     assert.ok(t.scheduleAts[0] > Date.now() / 1000 + 290);
     assert.equal(new Date(t.scheduleAts[0] * 1000).getHours(), 20);
 
-    // A window already open: the post reuses it and gets no credentials.
-    await s.queue(1, { deviceId: device.id, kind: 'open', ids: [30] });
-    sync = await s.sync(device, { runId: 'post-run', capacity: 3, slots: 4, knownJobs: [...known, t.id] });
-    const opened = await s.claim(device, sync.jobs.find(j => j.kind === 'open').id);
-    await s.sync(device, { runId: 'post-run', capacity: 3, knownJobs: [...known, t.id, opened.id], reports: [{ jobId: opened.id, profileId: opened.profileId, status: 'logged_in' }] });
-    await s.queue(1, { deviceId: device.id, kind: 'post', ids: [30], scenarioId: now });
-    sync = await s.sync(device, { runId: 'post-run', capacity: 0, slots: 4, knownJobs: [...known, t.id, opened.id] });
+    // A window the user opened is never closed to make room, and a post reuses it.
+    sqlite.exec("INSERT INTO accounts(id,owner_user_id,username,enc_password) VALUES (33,1,'s4',NULL),(34,1,'s5',NULL)");
+    await s.queue(1, { deviceId: device.id, kind: 'open', ids: [33] });
+    sync = await s.sync(device, { runId: 'post-run', capacity: 3, slots: 6, knownJobs: known });
+    const manual = await s.claim(device, sync.jobs.find(j => j.kind === 'open').id);
+    known.push(manual.id);
+    await s.sync(device, { runId: 'post-run', capacity: 3, knownJobs: known, reports: [{ jobId: manual.id, profileId: manual.profileId, status: 'logged_in' }] });
+    await s.queue(1, { deviceId: device.id, kind: 'post', ids: [33], scenarioId: now });
+    const autoBefore = row('browser_jobs').filter(j => j.account_id === 33 && j.kind === 'open').length;
+    assert.equal(autoBefore, 1, 'a window already open: no extra auto open');
+    sync = await s.sync(device, { runId: 'post-run', capacity: 0, slots: 6, knownJobs: known });
     const reused = await s.claim(device, sync.jobs.find(j => j.kind === 'post').id);
     assert.equal(reused.reuse, true); assert.equal(reused.password, null); assert.equal(reused.proxy, null);
+    known.push(reused.id);
+    await s.sync(device, { runId: 'post-run', capacity: 0, knownJobs: known, reports: [{ jobId: reused.id, done: true, post: { posted: 2, total: 2 } }, { jobId: t.id, done: true, post: { posted: 2, total: 2 } }] });
+    await s.queue(1, { deviceId: device.id, kind: 'open', ids: [34] });
+    await s.sync(device, { runId: 'post-run', capacity: 0, slots: 6, knownJobs: known });
+    const closedFor = row('browser_jobs').filter(j => j.device_id === device.id && j.kind === 'close').map(j => j.account_id);
+    assert.equal(closedFor.includes(33), false, 'the user-opened window is not closed for room');
   });
   console.log(`${passed} browser integration scenarios passed (isolated in-memory SQLite).`);
   sqlite.close();
