@@ -95,7 +95,8 @@ export async function startManager(host: ManagerHost, options: { ports?: number[
       const next = { auto: url.searchParams.has('auto') ? url.searchParams.get('auto') === '1' : current.auto, cols: url.searchParams.has('cols') ? clampCols(url.searchParams.get('cols')) : current.cols };
       await writeArrange(next);
       const order = [...hostApi.tiles()].sort((a, b) => a.openedAt - b.openedAt).map(t => t.profileId);
-      return send(res, 200, JSON.stringify({ ok: true, ...next, arranged: await arrangeWindows(order, next.cols) }));
+      // A click on "Sắp xếp" shows the grid on top; the automatic re-tiling never covers your work.
+      return send(res, 200, JSON.stringify({ ok: true, ...next, arranged: await arrangeWindows(order, next.cols, true) }));
     }
     if (req.method === 'POST' && url.pathname === '/api/close-all') {
       for (const t of hostApi.tiles()) await hostApi.close(t.profileId).catch(() => {});
@@ -167,7 +168,7 @@ const clampCols = (v: unknown) => { const n = Math.floor(Number(v)); return Numb
 /** Tile the real Camoufox windows of these profiles (in this order) as an even grid over the
  *  primary screen's work area. 0 columns = automatic (about square). DPI-aware, and compensates
  *  Windows 10/11's invisible resize borders so neighbours touch. Resolves to how many it moved. */
-export function arrangeWindows(profileIds: string[], cols: number): Promise<number> {
+export function arrangeWindows(profileIds: string[], cols: number, raise = false): Promise<number> {
   const ids = profileIds.filter(id => /^[a-f0-9-]{36}$/.test(id));
   if (!ids.length) return Promise.resolve(0);
   const script = `
@@ -181,6 +182,7 @@ public class SmArrange {
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool r);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint f);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
 }
@@ -211,6 +213,8 @@ for ($i = 0; $i -lt $n; $i++) {
   $l = 0; $t = 0; $rr = 0; $b = 0
   if ([SmArrange]::DwmGetWindowAttribute($h, 9, [ref]$f, 16) -eq 0) { $l = $f.L - $r.L; $t = $f.T - $r.T; $rr = $r.R - $f.R; $b = $r.B - $f.B }
   [SmArrange]::MoveWindow($h, $x - $l, $y - $t, $cw + $l + $rr, $ch + $t + $b, $true) | Out-Null
+  # Raise it above other apps without taking the focus (topmost, then back to normal).
+  if (${raise ? '$true' : '$false'}) { [SmArrange]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x0053) | Out-Null; [SmArrange]::SetWindowPos($h, [IntPtr](-2), 0, 0, 0, 0, 0x0053) | Out-Null }
 }
 "$n"`;
   return new Promise(resolve => {
