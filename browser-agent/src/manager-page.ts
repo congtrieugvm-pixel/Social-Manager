@@ -1,10 +1,11 @@
 // The Browser Manager page (served by manager.ts on 127.0.0.1 only). Self-contained:
 // no external fonts/scripts. The inline script avoids template literals on purpose.
 export const MANAGER_HTML = String.raw`<!doctype html>
-<html lang="vi">
+<html lang="vi" translate="no">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="google" content="notranslate">
 <title>Browser Manager</title>
 <style>
 :root { --bg:#f3f5f7; --paper:#fff; --bg2:#eef1f4; --ink:#172033; --muted:#5b6475; --line:#e1e5ea; --accent:#0f7b5f; --accent-soft:rgba(15,123,95,.1); --warn:#a15c07; --warn-soft:rgba(161,92,7,.12); --danger:#b42318; --danger-soft:rgba(180,35,24,.08); --shot:#0f1217; --shadow:0 1px 2px rgba(23,32,51,.06),0 8px 24px rgba(23,32,51,.06); color-scheme: light; }

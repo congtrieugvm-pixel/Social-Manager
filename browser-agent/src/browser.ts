@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { isIP } from 'node:net';
 import { root, siteKey, saveJson } from './storage.js';
 import { navigateAccount, observe, signedInHandle, type LoginOutcome } from './login.js';
+import { personaFor, type Persona } from './human.js';
 import { ensureMailAccess, pollTikTokCode } from './maillogin.js';
 import { MAIL_CLIENT_ID } from './mailauth.js';
 import type { Operation } from './operation.js';
@@ -17,7 +18,7 @@ export interface Job extends MailLogin { id: string; kind: string; ownerId: numb
 /** A mailbox OAuth token captured during this login, to be stored on the account. */
 export interface MailCapture { refreshToken: string; clientId: string }
 export interface Report { jobId: string; profileId?: string; status?: string; done?: boolean; ip?: string; latency?: number; error?: string; mail?: MailCapture; twofaSecret?: string; hide?: { changed: number; skipped: number; scanned: number; message: string; status?: string; errorCode?: string }; feed?: { watched: number; liked: number; message: string; status?: string; errorCode?: string }; post?: { posted: number; total: number; error?: string; video?: number; step?: string; upload?: number }; handle?: string; login?: string }
-export interface Session { context: BrowserContext; job: Job; inspect: () => Promise<string>; close: () => Promise<void>; login?: LoginOutcome; mailCapture?: MailCapture; handle?: string }
+export interface Session { context: BrowserContext; job: Job; persona: Persona; inspect: () => Promise<string>; close: () => Promise<void>; login?: LoginOutcome; mailCapture?: MailCapture; handle?: string }
 /** The account's one window: every job works in its first open page, so no extra windows pop up
  *  (in Camoufox/Firefox a new page is a new window). A new page only if the window has none. */
 export async function mainPage(context: BrowserContext): Promise<Page> {
@@ -64,6 +65,7 @@ export async function openSession(origin: string, job: Job, operation: Operation
       identity = { build: BROWSER_BUILD, preset }; await saveJson(identityFile, identity);
     }
     if (identity.build !== BROWSER_BUILD) throw new Error('BROWSER_FAILED');
+    const persona = personaFor(job.profileId);
     // geoip makes the timezone/location match the proxy IP, but it also switches the browser
     // language to the IP's country (Spanish on a Mexico IP, Korean on a Korea IP…), and the
     // login automation reads English text. An explicit locale overrides only the language.
@@ -79,7 +81,10 @@ export async function openSession(origin: string, job: Job, operation: Operation
       // The page follows the real window size (not a fixed 1280x720), so the windows can be tiled
       // neatly on screen without cutting pages off. TikTok Studio keeps a 1280 px minimum layout and
       // scrolls instead, so the automation still finds its controls (verified at 944 and 624 px).
-      noViewport: true });
+      noViewport: true,
+      // Every cursor move (including Playwright's moves for clicks) follows a natural curved path;
+      // how long a move may take is this account's own habit (src/human.ts), so accounts differ.
+      humanize: persona.maxTime });
     const ownedContext = context;
     ownedContext.on('close', () => { closed = true; void unlink(lock).catch(() => {}); });
     await operation.own(() => ownedContext.close());
@@ -128,7 +133,7 @@ export async function openSession(origin: string, job: Job, operation: Operation
       if (status === 'logged_in') verified = true;
       return status === 'unverified' && verified && onStudio(current.url()) ? 'logged_in' : status;
     };
-    return { context: activeContext, job, login, mailCapture: captured.mail, handle, inspect,
+    return { context: activeContext, job, persona, login, mailCapture: captured.mail, handle, inspect,
       close: async () => { await activeContext.close(); await unlink(lock).catch(() => {}); } };
   } catch (e) {
     job.password = null; job.twofa = null; job.mailPassword = null; job.mailRefreshToken = null;

@@ -6,6 +6,7 @@ import { mainPage, type Session, type Job } from './browser.js';
 import type { Operation } from './operation.js';
 import { root, siteKey, saveJson } from './storage.js';
 import { inEnglish } from './login.js';
+import { humanClick, idle, type Persona } from './human.js';
 
 export async function reserveVideo(origin: string, job: Job) {
   if (!job.folder || !isAbsolute(job.folder)) throw new Error('FOLDER_INVALID');
@@ -89,14 +90,19 @@ export async function postVideo(origin: string, session: Session, job: Job, oper
     if (new URL(page.url()).pathname.startsWith('/login')) throw new Error('POST_MANUAL');
     const input = page.locator('input[type="file"]').first();
     await input.waitFor({ state: 'attached', timeout: 30000 });
+    // This account's hand: it wanders while waiting and reaches for buttons like a person (src/human.ts).
+    const hand = session.persona;
+    const pause = (ms: number) => idle(page, hand, ms, () => operation.check());
+    await pause(800 + Math.random() * 1600); // look at the page first
     // Only a few uploads at once through one proxy: with many windows uploading together TikTok
     // answers "Couldn't upload video. Try again later.". Held until this upload is done.
-    releaseUpload = await uploadSlot(session.job?.proxy?.server ?? 'direct', operation, () => onProgress?.({ step: 'queue' }));
+    releaseUpload = await uploadSlot(session.job?.proxy?.server ?? 'direct', operation, () => onProgress?.({ step: 'queue' }), pause);
     at('choose video file', 'file');
     await input.setInputFiles(item.video);
     at('caption', 'caption');
     const caption = page.locator('[contenteditable="true"]').first();
     await caption.waitFor({ timeout: 90000 });
+    await humanClick(page, caption, hand, { timeout: 5000 }).catch(() => {});
     await caption.fill(job.caption || basename(item.video, extname(item.video)));
     await dismissOverlays(page);
     at('schedule', 'schedule');
@@ -108,7 +114,7 @@ export async function postVideo(origin: string, session: Session, job: Job, oper
     at('wait for upload', 'upload');
     const button = page.locator('[data-e2e="post_video_button"]').first();
     await button.waitFor({ timeout: 90000 });
-    await waitForUpload(page, button, operation, pct => onProgress?.({ step: 'upload', upload: pct }));
+    await waitForUpload(page, button, operation, pct => onProgress?.({ step: 'upload', upload: pct }), UPLOAD_RETRY_WAIT_MS, pause, hand);
     releaseUpload(); releaseUpload = () => {};
     operation.check();
     // Re-verify identity on the main-site tab (Studio can't show it) and that TikTok finished processing.
@@ -120,10 +126,10 @@ export async function postVideo(origin: string, session: Session, job: Job, oper
     operation.check(); submitted = true;
     // A click that times out was never delivered (something covered the button): close what covers
     // it and try once more; if it is still covered, nothing was submitted.
-    try { await button.click({ timeout: 10000 }); }
+    try { await humanClick(page, button, hand, { timeout: 10000 }); }
     catch {
       await dismissOverlays(page);
-      try { await button.click({ timeout: 10000 }); }
+      try { await humanClick(page, button, hand, { timeout: 10000 }); }
       catch (e) { submitted = false; throw e; }
     }
     at('wait for TikTok confirmation', 'confirm');
@@ -162,11 +168,11 @@ export const UPLOADS_PER_PROXY = 2;
 const uploading = new Map<string, number>();
 /** Wait for a free upload slot on this proxy (calling onWait once if it has to wait); resolves
  *  to the release function. Polls, so a cancelled job simply stops waiting. */
-export async function uploadSlot(key: string, operation: Operation, onWait: () => void): Promise<() => void> {
+export async function uploadSlot(key: string, operation: Operation, onWait: () => void, pause: (ms: number) => Promise<unknown> = sleep): Promise<() => void> {
   let waited = false;
   while ((uploading.get(key) ?? 0) >= UPLOADS_PER_PROXY) {
     if (!waited) { waited = true; onWait(); }
-    operation.check(); await sleep(2000);
+    operation.check(); await pause(2000);
   }
   uploading.set(key, (uploading.get(key) ?? 0) + 1);
   let released = false;
@@ -196,7 +202,7 @@ const UPLOAD_STALL_MS = 5 * 60_000;  // …but give up when its progress stops m
 const UPLOAD_FAILED_TEXT = /Couldn.t upload|Upload failed|Không thể tải lên|Tải lên thất bại/i;
 /** TikTok enables Post once the upload and processing are done. Wait while the upload progresses;
  *  when TikTok says the upload failed, press its Retry (3 times at most). */
-export async function waitForUpload(page: Page, button: { isEnabled: () => Promise<boolean> }, operation: Operation, onUpload?: (pct: number) => void, retryWaits: number[] = UPLOAD_RETRY_WAIT_MS) {
+export async function waitForUpload(page: Page, button: { isEnabled: () => Promise<boolean> }, operation: Operation, onUpload?: (pct: number) => void, retryWaits: number[] = UPLOAD_RETRY_WAIT_MS, pause: (ms: number) => Promise<unknown> = sleep, hand?: Persona) {
   const started = Date.now();
   let lastProgress = '', lastMove = Date.now(), retries = 0;
   while (!(await button.isEnabled().catch(() => false))) {
@@ -205,17 +211,18 @@ export async function waitForUpload(page: Page, button: { isEnabled: () => Promi
     if (failed) {
       if (retries >= 3) throw new Error('UPLOAD_FAILED');
       // TikTok says "try again later": give it time BEFORE pressing Retry (checking for a stop).
-      for (const until = Date.now() + (retryWaits[retries] ?? 90_000); Date.now() < until;) { operation.check(); await sleep(Math.min(1000, Math.max(0, until - Date.now()))); }
+      operation.check(); await pause(retryWaits[retries] ?? 90_000); operation.check();
       const dialog = page.locator('[role="dialog"], .TUXModal').filter({ hasText: UPLOAD_FAILED_TEXT }).first();
       const scope = (await dialog.isVisible().catch(() => false)) ? dialog : page;
-      await scope.getByRole('button', { name: /^\s*(Retry|Thử lại)\s*$/i }).first().click({ timeout: 5000 }).catch(() => {});
+      const retry = scope.getByRole('button', { name: /^\s*(Retry|Thử lại)\s*$/i }).first();
+      await (hand ? humanClick(page, retry, hand, { timeout: 5000 }) : retry.click({ timeout: 5000 })).catch(() => {});
       retries++; lastMove = Date.now(); await sleep(1500); continue;
     }
     // The upload card shows "35.09%": any change counts as progress.
     const progress = await page.evaluate(() => (document.body.innerText.match(/\b(\d{1,3}(?:\.\d+)?)%/) || [])[1] ?? '').catch(() => '');
     if (progress !== lastProgress) { lastProgress = progress; lastMove = Date.now(); const pct = Number(progress); if (progress && Number.isFinite(pct)) onUpload?.(Math.min(100, Math.round(pct))); }
     if (Date.now() - lastMove > UPLOAD_STALL_MS || Date.now() - started > UPLOAD_LIMIT_MS) throw new Error('UPLOAD_FAILED');
-    await sleep(2000);
+    await pause(2000);
   }
 }
 

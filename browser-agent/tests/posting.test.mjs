@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { reserveVideo, postVideo, waitForUpload, uploadSlot, UPLOADS_PER_PROXY } from '../dist/posting.js';
+import { personaFor } from '../dist/human.js';
 import { Operation } from '../dist/operation.js';
 import { navigateAccount } from '../dist/login.js';
 
@@ -88,19 +89,21 @@ test('posting takes one file, skips reserved files per account and records confi
   await writeFile(join(folder, '01.mp4'), 'fixture');
   await writeFile(join(folder, '02.mp4'), 'fixture');
   const job = { id: 'fixture', kind: 'post', ownerId: Date.now(), accountId: 1, folder, caption: 'Fixture caption', username: 'fixture' };
-  let clicks = 0, chosen, caption;
+  let clicks = 0, moved = 0, chosen, caption;
   const page = {
     url: () => 'https://www.tiktok.com/tiktokstudio/upload',
     goto: async () => {},
     waitForURL: async pred => { if (typeof pred === 'function' && !pred(page.url())) throw new Error('not navigated'); },
-    locator: selector => ({ first: () => ({ isVisible: async () => false, getAttribute: async () => '/@fixture', waitFor: async () => {}, isEnabled: async () => true, click: async () => { clicks++; }, setInputFiles: async path => { chosen = path; }, fill: async value => { caption = value; } }) }),
+    locator: selector => ({ first: () => ({ isVisible: async () => false, getAttribute: async () => '/@fixture', waitFor: async () => {}, isEnabled: async () => true, boundingBox: async () => ({ x: 10, y: 10, width: 90, height: 36 }), click: async () => { if (selector.includes('post_video_button')) clicks++; }, setInputFiles: async path => { chosen = path; }, fill: async value => { caption = value; } }) }),
+    // The account's hand moves the mouse (src/human.ts).
+    isClosed: () => false, viewportSize: () => ({ width: 1280, height: 800 }), evaluate: async () => undefined, mouse: { move: async () => { moved++; } },
     getByRole: () => ({ first: () => ({ waitFor: async () => {}, isVisible: async () => false, isEnabled: async () => true, click: async () => { clicks++; } }) }),
     getByText: () => ({ first: () => ({ waitFor: async () => {} }) }),
   };
   // The account's one window is reused for every video; opening another window is a failure.
-  const session = { inspect: async () => 'logged_in', context: { pages: () => [page], newPage: async () => { throw new Error('must not open a new window'); } } };
+  const session = { inspect: async () => 'logged_in', persona: { ...personaFor('fixture'), idleMin: 50, idleMax: 100, hoverMin: 1, hoverMax: 2 }, context: { pages: () => [page], newPage: async () => { throw new Error('must not open a new window'); } } };
   await postVideo('https://fixture.invalid', session, job, new Operation(() => true));
-  assert.equal(clicks, 1); assert.equal(caption, 'Fixture caption'); assert.equal(chosen, join(folder, '01.mp4'));
+  assert.equal(clicks, 1); assert.ok(moved >= 2, 'the mouse reaches for the caption and the Post button'); assert.equal(caption, 'Fixture caption'); assert.equal(chosen, join(folder, '01.mp4'));
   const next = await reserveVideo('https://fixture.invalid', { ...job, id: 'second' });
   assert.equal(next.video, join(folder, '02.mp4'));
   await assert.rejects(reserveVideo('https://fixture.invalid', job), /FOLDER_EMPTY/);

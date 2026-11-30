@@ -263,7 +263,7 @@ const edgePath = () => [process.env['ProgramFiles(x86)'], process.env.ProgramFil
 function launchBoard(url: string, size: string) {
   const edge = edgePath();
   if (!edge) return false;
-  spawn(edge, [`--app=${url}`, `--window-size=${size}`, '--window-position=0,0', `--user-data-dir=${BOARD_DIR}`, '--no-first-run'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+  spawn(edge, [`--app=${url}`, `--window-size=${size}`, '--window-position=0,0', `--user-data-dir=${BOARD_DIR}`, '--no-first-run', '--disable-features=Translate,msTranslate,msEdgeTranslate'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
   return true;
 }
 /** Open the board if it isn't (when a browser feature starts), and wait for its window so it can

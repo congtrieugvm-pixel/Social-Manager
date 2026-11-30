@@ -3,6 +3,7 @@ import type { Page } from 'playwright-core';
 import { mainPage, type Session, type Job } from './browser.js';
 import type { Operation } from './operation.js';
 import { inEnglish } from './login.js';
+import { idle } from './human.js';
 
 // "Ẩn bài": switch every public post of the signed-in account to Only me in
 // TikTok Studio. The DOM work is the TikTok Studio Private extension's engine
@@ -104,7 +105,8 @@ export async function hidePosts(session: Session, job: Job, operation: Operation
     await page.evaluate(RUNNER(2500));
     const deadline = Date.now() + MAX_RUN_MS;
     while (true) {
-      await sleep(POLL_MS);
+      // The engine works in the page; meanwhile this account's hand wanders like a person watching.
+      await (session.persona ? idle(page, session.persona, POLL_MS) : sleep(POLL_MS));
       try { operation.check(); }
       catch (e) { await page.evaluate('globalThis.__smStop = true').catch(() => {}); throw e; }
       if (Date.now() > deadline) { await page.evaluate('globalThis.__smStop = true').catch(() => {}); throw new Error('HIDE_FAILED'); }
