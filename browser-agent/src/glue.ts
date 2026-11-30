@@ -38,6 +38,10 @@ public static class SmGlue {
   [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int k);
   [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr h, EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr h, int i);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
 
@@ -96,9 +100,14 @@ public static class SmGlue {
     foreach (var id in want) { IntPtr h; if (wins.TryGetValue(id, out h) && IsWindow(h) && !list.Contains(h)) list.Add(h); }
     foreach (var h in new List<IntPtr>(untabbed)) if (!list.Contains(h)) Release(h);
     if (list.Count == 0) return;
-    // Board minimized: the browsers go away with it, and come back with it.
-    if (IsIconic(board)) { if (!hidden) { foreach (var h in list) ShowWindow(h, 0); hidden = true; } return; }
+    // A feature starting while the board is minimized brings the board back (without the focus).
+    if (rz && IsIconic(board)) ShowWindow(board, 4);
+    // Board minimized: the browsers are minimized with it (never hidden: a hidden window is hard to
+    // find again), and come back with it.
+    if (IsIconic(board)) { foreach (var h in list) if (!IsIconic(h)) ShowWindow(h, 7); hidden = true; return; }
     if (hidden) { foreach (var h in list) ShowWindow(h, 4); hidden = false; rz = true; placed.Clear(); }
+    // A browser that ended up hidden (older versions hid them) is shown again.
+    foreach (var h in list) if (!IsWindowVisible(h)) { ShowWindow(h, 4); placed.Remove(h); }
     // Only the board on the taskbar (re-applied now and then: Explorer may add a tab back).
     if (taskbar != null && (now - lastTabs).TotalSeconds > 2) {
       foreach (var h in list) { try { taskbar.DeleteTab(h); untabbed.Add(h); } catch { } }
@@ -153,16 +162,31 @@ public static class SmGlue {
     r.L += sidePx > 0 ? sidePx : (int)(340 * GetDpiForWindow(b) / 96.0);
     return r;
   }
+  // Each profile's browser window: the top-level Firefox window (caption, no owner) of the Camoufox
+  // process whose command line holds the profile id — found even when hidden or minimized.
   static void Resolve(string[] want) {
     var found = new Dictionary<string, IntPtr>();
+    foreach (var id in want) { IntPtr h; if (wins.TryGetValue(id, out h) && IsWindow(h)) found[id] = h; }
+    var pidOf = new Dictionary<uint, string>();
     using (var s = new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE ExecutablePath LIKE '%camoufox%'"))
       foreach (ManagementObject p in s.Get()) {
         string cmd = (p["CommandLine"] as string) ?? "";
-        foreach (var id in want) {
-          if (found.ContainsKey(id) || cmd.IndexOf(id, StringComparison.OrdinalIgnoreCase) < 0) continue;
-          try { var h = Process.GetProcessById(Convert.ToInt32(p["ProcessId"])).MainWindowHandle; if (h != IntPtr.Zero) found[id] = h; } catch { }
-        }
+        if (cmd.IndexOf("-contentproc", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+        foreach (var id in want) if (!found.ContainsKey(id) && cmd.IndexOf(id, StringComparison.OrdinalIgnoreCase) >= 0) pidOf[Convert.ToUInt32(p["ProcessId"])] = id;
       }
+    if (pidOf.Count > 0) {
+      var best = new Dictionary<string, IntPtr>();
+      EnumWindows((h, l) => {
+        uint pid; GetWindowThreadProcessId(h, out pid);
+        string id; if (!pidOf.TryGetValue(pid, out id)) return true;
+        var cls = new StringBuilder(64); GetClassName(h, cls, 64);
+        if (cls.ToString() != "MozillaWindowClass" || GetWindow(h, 4) != IntPtr.Zero) return true;
+        if ((GetWindowLongPtr(h, -16).ToInt64() & 0x00C00000L) != 0x00C00000L) return true; // has a caption: a real browser window
+        IntPtr prev; if (!best.TryGetValue(id, out prev) || (!IsWindowVisible(prev) && IsWindowVisible(h))) best[id] = h;
+        return true;
+      }, IntPtr.Zero);
+      foreach (var kv in best) found[kv.Key] = kv.Value;
+    }
     wins = found;
   }
   static IntPtr FindBoard() {
@@ -175,12 +199,12 @@ public static class SmGlue {
     return IntPtr.Zero;
   }
   static void Release(IntPtr h) {
-    if (IsWindow(h)) { if (hidden) ShowWindow(h, 4); if (taskbar != null) { try { taskbar.AddTab(h); } catch { } } }
+    if (IsWindow(h)) { if (hidden || !IsWindowVisible(h) || IsIconic(h)) ShowWindow(h, 4); if (taskbar != null) { try { taskbar.AddTab(h); } catch { } } }
     untabbed.Remove(h); placed.Remove(h);
   }
   static void ReleaseAll() {
     foreach (var h in new List<IntPtr>(untabbed)) Release(h);
-    if (hidden) { foreach (var h in wins.Values) if (IsWindow(h)) ShowWindow(h, 4); hidden = false; }
+    if (hidden) { foreach (var h in wins.Values) if (IsWindow(h) && (!IsWindowVisible(h) || IsIconic(h))) ShowWindow(h, 4); hidden = false; }
     placed.Clear();
   }
 }

@@ -84,7 +84,9 @@ export async function openSession(origin: string, job: Job, operation: Operation
       noViewport: true,
       // Every cursor move (including Playwright's moves for clicks) follows a natural curved path;
       // how long a move may take is this account's own habit (src/human.ts), so accounts differ.
-      humanize: persona.maxTime });
+      humanize: persona.maxTime,
+      // No "Open previous tabs?" bar after the agent was restarted: each window opens on TikTok itself.
+      firefox_user_prefs: { 'browser.sessionstore.resume_from_crash': false, 'browser.startup.couldRestoreSession.count': -1, 'browser.sessionstore.max_resumed_crashes': 0 } });
     const ownedContext = context;
     ownedContext.on('close', () => { closed = true; void unlink(lock).catch(() => {}); });
     await operation.own(() => ownedContext.close());
