@@ -377,6 +377,43 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     const closedFor = row('browser_jobs').filter(j => j.device_id === device.id && j.kind === 'close').map(j => j.account_id);
     assert.equal(closedFor.includes(33), false, 'the user-opened window is not closed for room');
   });
+  await test('"Đóng khi xong": a finished task closes its window unless the account has more work', async () => {
+    sqlite.exec("INSERT INTO accounts(id,owner_user_id,username,enc_password) VALUES (40,1,'c1',NULL),(41,1,'c2',NULL),(42,1,'c3',NULL)");
+    const pair = await s.createPairing(1);
+    const enrolled = await s.enroll({ code: pair.code, name: 'close fixture', version: '1.0.23' });
+    let device = await s.authenticateDevice(req(enrolled.token));
+    await s.sync(device, { runId: 'cwd', version: '1.0.23', capacity: 0 });
+    device = await s.authenticateDevice(req(enrolled.token));
+    const sc = (await s.saveScenario(1, { name: 'Đóng', folder: 'D:\\C', timeMode: 'now', perAccount: 1 })).id;
+    assert.equal((await s.queue(1, { deviceId: device.id, kind: 'post', ids: [40, 41], scenarioId: sc, closeWhenDone: true })).results.every(r => r.ok), true);
+    await s.queue(1, { deviceId: device.id, kind: 'post', ids: [41], scenarioId: sc, closeWhenDone: true }); // 41 has a second post waiting
+    await s.queue(1, { deviceId: device.id, kind: 'post', ids: [42], scenarioId: sc }); // option off
+    let sync = await s.sync(device, { runId: 'cwd', capacity: 3, slots: 6 });
+    const opens = []; for (const j of sync.jobs) opens.push(await s.claim(device, j.id));
+    const known = opens.map(o => o.id);
+    sync = await s.sync(device, { runId: 'cwd', capacity: 0, slots: 6, knownJobs: known, reports: opens.map(o => ({ jobId: o.id, profileId: o.profileId, status: 'logged_in' })) });
+    const posts = []; for (const j of sync.jobs) posts.push(await s.claim(device, j.id));
+    known.push(...posts.map(p => p.id));
+    const by = id => posts.find(p => p.accountId === id);
+    assert.equal(by(40).closeWhenDone, true); assert.equal(by(42).closeWhenDone, undefined);
+    sync = await s.sync(device, { runId: 'cwd', capacity: 0, slots: 6, knownJobs: known, reports: [40, 41, 42].map(id => ({ jobId: by(id).id, done: true, post: { posted: 1, total: 1 } })) });
+    const closeFor = id => sync.jobs.filter(j => j.kind === 'close' && row('browser_jobs').find(r => r.id === j.id).account_id === id).length;
+    assert.equal(closeFor(40), 1, 'account 40 is done → its window closes, in the same sync');
+    assert.equal(closeFor(41), 0, 'account 41 still has a post waiting → window kept');
+    assert.equal(closeFor(42), 0, 'option off → window kept');
+    const c40 = await s.claim(device, sync.jobs.find(j => j.kind === 'close').id);
+    assert.equal(c40.auto, true, 'the agent refuses it if something works in the window');
+    known.push(c40.id);
+    // 41's second post runs in the same window, then that window closes too.
+    const second = await s.claim(device, sync.jobs.find(j => j.kind === 'post').id);
+    assert.equal(second.accountId, 41); known.push(second.id);
+    sync = await s.sync(device, { runId: 'cwd', capacity: 0, slots: 6, knownJobs: known, reports: [{ jobId: second.id, done: true, post: { posted: 1, total: 1 } }] });
+    assert.equal(sync.jobs.filter(j => j.kind === 'close').length, 1);
+    assert.equal(row('browser_jobs').find(r => r.id === sync.jobs[0].id).account_id, 41);
+    // Ẩn bài carries the option too (its payload was empty before).
+    await s.queue(1, { deviceId: device.id, kind: 'hide', ids: [42], closeWhenDone: true });
+    assert.deepEqual(JSON.parse(row('browser_jobs').find(j => j.kind === 'hide' && j.account_id === 42).payload), { closeWhenDone: true });
+  });
   console.log(`${passed} browser integration scenarios passed (isolated in-memory SQLite).`);
   sqlite.close();
 })().catch(e => { console.error(e); process.exitCode = 1; });

@@ -122,7 +122,8 @@ export const MAX_WINDOWS = 10;
 const POST_TTL = 6 * 3600;
 /** Steps a running post reports (agent posting.ts PostStep). */
 /** A close that only makes room (not asked by the user): the agent refuses it while the window works. */
-const closeIsAuto = (payload: string | null) => { try { return JSON.parse(payload ?? '{}').auto === true; } catch { return false; } };
+const payloadFlag = (payload: string | null, key: string) => { try { return JSON.parse(payload ?? '{}')[key] === true; } catch { return false; } };
+const closeIsAuto = (payload: string | null) => payloadFlag(payload, 'auto');
 const POST_STEPS = ['window', 'login', 'open', 'queue', 'file', 'caption', 'schedule', 'upload', 'submit', 'confirm'];
 export async function expireJobs(owner: number) {
   await db.update(jobs).set({ state: "expired" }).where(and(eq(jobs.ownerUserId, owner), inArray(jobs.state, pending), lt(jobs.expiresAt, now())));
@@ -465,6 +466,8 @@ export async function queue(owner: number, b: Record<string, unknown>) {
           payload = JSON.stringify({ folder: settings.folder, caption: settings.caption, scheduleAt: scheduleAts[0], scheduleAts, deleteAfter, shared: !!scenario });
         }
       }
+      // "Đóng khi xong": once this task ends and the account has nothing else queued, sync closes its window.
+      if (b.closeWhenDone === true && ['post', 'hide', 'feed'].includes(kind)) payload = JSON.stringify({ ...(payload ? JSON.parse(payload) : {}), closeWhenDone: true });
       // Posting keeps the account's window open afterwards: when nothing of this account is active
       // yet, first queue an `open` (marked auto) that owns the window; the post then works in it and
       // the window stays when the post ends. Auto windows are closed only when another account
@@ -660,6 +663,20 @@ export async function sync(device: Device, b: Record<string, unknown>) {
   const allow = await allowedProfiles(device);
   const known = Array.isArray(b.knownJobs) ? b.knownJobs.filter(v => typeof v === 'string').slice(0, 50) : [];
   const candidates = await db.select().from(jobs).where(and(eq(jobs.deviceId, device.id), inArray(jobs.state, active))).orderBy(asc(jobs.createdAt)).limit(50);
+  // "Đóng khi xong": a task that just ended closes its account's window, unless that account still
+  // has other work queued (the next task continues in the same window and closes it at the end).
+  // A window the task opened itself is already closed by the agent; this handles the kept ones.
+  for (const jobId of finished) {
+    const job = jobById.get(jobId);
+    if (!job?.accountId || !['post', 'hide', 'feed'].includes(job.kind) || !payloadFlag(job.payload, 'closeWhenDone')) continue;
+    const win = allow.find(p => p.accountId === job.accountId);
+    if (!win || candidates.some(j => j.accountId === job.accountId && j.id !== win.jobId)) continue;
+    const owner = candidates.find(j => j.id === win.jobId);
+    const row = { id: uuid(), ownerUserId: device.ownerUserId, deviceId: device.id, kind: 'close', accountId: job.accountId, proxyId: null,
+      payload: JSON.stringify({ auto: true }), configKey: owner?.configKey ?? job.configKey, autofill: 0, createdAt: now(), expiresAt: now() + 600, state: 'queued' };
+    await db.insert(jobs).values(row);
+    candidates.push(row as typeof candidates[number]); // handed to the agent in this same sync
+  }
   const maxWindows = device.maxWindows;
   // `capacity`: windows the agent can still open. `slots`: jobs it can still run at once
   // (agents before 1.0.6 run one job at a time and don't send it).

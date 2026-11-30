@@ -22,6 +22,9 @@ interface State { now: number; owner: number; devices: Device[]; profiles: Profi
 interface HideResult { changed: number; skipped: number; message: string; status: string | null }
 
 const ACTIVE = ["queued", "claimed", "running"];
+/** Tasks that can close their account's window when they end ("Đóng khi xong"). */
+const WORK_KINDS: Kind[] = ["post", "hide", "feed"];
+const CLOSE_KEY = "sm_browser_close_when_done";
 const OPEN_STATUSES = ["starting", "open", "needs_verification", "unverified", "logged_in", "wrong_account"];
 const STATUS_LABEL: Record<string, string> = {
   starting: "Đang mở trình duyệt", open: "Đã mở", needs_verification: "Cần xác minh", unverified: "Chưa xác minh tài khoản",
@@ -78,6 +81,10 @@ export function useTikTokBrowser(usernames: (id: number) => string | undefined) 
   const [state, setState] = useState<State | null>(null);
   const [deviceId, setDeviceIdState] = useState("");
   const [sending, setSending] = useState<Kind | null>(null);
+  // "Đóng khi xong": each account's window closes once its post / hide / feed ends (remembered per browser).
+  const [closeWhenDone, setCloseWhenDoneState] = useState(false);
+  useEffect(() => { try { setCloseWhenDoneState(localStorage.getItem(CLOSE_KEY) === "1"); } catch { /* storage blocked */ } }, []);
+  const setCloseWhenDone = useCallback((v: boolean) => { setCloseWhenDoneState(v); try { localStorage.setItem(CLOSE_KEY, v ? "1" : "0"); } catch { /* storage blocked */ } }, []);
   const picked = useRef(false);
 
   const refresh = useCallback(async () => {
@@ -232,7 +239,7 @@ export function useTikTokBrowser(usernames: (id: number) => string | undefined) 
     try {
       for (let i = 0; i < targets.length; i += 20) {
         const chunk = targets.slice(i, i + 20);
-        const body = { kind, ids: chunk, deviceId: device.id, autofill: true, ...extra };
+        const body = { kind, ids: chunk, deviceId: device.id, autofill: true, ...(WORK_KINDS.includes(kind) && closeWhenDone ? { closeWhenDone: true } : {}), ...extra };
         let res = await postJson("/api/browser/jobs", body);
         // Cloudflare may stop a request that runs over the Free plan's CPU limit (HTML 502/503).
         // The server only writes jobs at the very end and de-duplicates them, so one retry is safe.
@@ -245,22 +252,22 @@ export function useTikTokBrowser(usernames: (id: number) => string | undefined) 
       setSending(null);
     }
     if (sent) notify.success(kind === "post"
-      ? `Đã gửi lệnh đăng bài cho ${sent} tài khoản. Máy sẽ tự mở trình duyệt (dùng đăng nhập đã lưu), đăng rồi đóng lại.`
+      ? `Đã gửi lệnh đăng bài cho ${sent} tài khoản. Máy sẽ tự mở trình duyệt (dùng đăng nhập đã lưu) và đăng${closeWhenDone ? ", xong thì tự đóng cửa sổ" : ", cửa sổ giữ lại để đăng tiếp"}.`
       : `Đã gửi lệnh ${KIND_TEXT[kind]} cho ${sent} tài khoản${kind === "close" ? "" : ". Máy rảnh có thể mất 15 giây để nhận"}.`);
     if (failed.length) notify.error(failed.slice(0, 3).join(" · ") + (failed.length > 3 ? ` · và ${failed.length - 3} lỗi khác` : ""));
     await refresh().catch(() => {});
-  }, [device, sending, usernames, views, refresh]);
+  }, [device, sending, usernames, views, refresh, closeWhenDone]);
 
   /** Each account's browser profile (if it ever had one), for the icon next to the username. */
   const profiles = useMemo(() => new Map((state?.profiles ?? []).map((p) => [p.accountId, p])), [state]);
 
-  return { state, online, device, deviceId, setDeviceId, views, profiles, run, sending };
+  return { state, online, device, deviceId, setDeviceId, views, profiles, run, sending, closeWhenDone, setCloseWhenDone };
 }
 export type TikTokBrowser = ReturnType<typeof useTikTokBrowser>;
 
 /** Selection-bar group: machine picker + Mở / Đăng bài / Ẩn bài / Lướt feed / Đóng. */
 export function BrowserBulkActions({ browser, ids }: { browser: TikTokBrowser; ids: number[] }) {
-  const { state, online, device, deviceId, setDeviceId, run, sending } = browser;
+  const { state, online, device, deviceId, setDeviceId, run, sending, closeWhenDone, setCloseWhenDone } = browser;
   const [feedMin, setFeedMin] = useState(5);
   const [posting, setPosting] = useState(false);
   const noMachine = !!state && !online.length;
@@ -312,6 +319,9 @@ export function BrowserBulkActions({ browser, ids }: { browser: TikTokBrowser; i
       <button className="btn btn-quiet" disabled={!!reason || !!sending} title={reason || "Đóng cửa sổ (dừng ẩn bài nếu đang chạy)"} onClick={() => void run("close", ids)}>
         {busy("close") ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <Square size={14} aria-hidden="true" />}Đóng
       </button>
+      <label className="tb-autoclose" title="Bật: tài khoản nào xong Đăng bài / Ẩn bài / Lướt feed (và không còn lệnh chờ) thì tự đóng cửa sổ của tài khoản đó. Tắt: cửa sổ giữ lại để làm tiếp.">
+        <input type="checkbox" checked={closeWhenDone} onChange={(e) => setCloseWhenDone(e.target.checked)} />Đóng khi xong
+      </label>
     </div>
   );
 }

@@ -2211,3 +2211,5 @@ body:has(.bd-pill) .toasts { bottom: 74px; }
 .tb-feed { display: inline-flex; align-items: center; gap: 4px; }
 .tb-feed input { width: 52px; text-align: center; padding: 4px 6px; }
 .tb-feed-unit { color: var(--muted); font-size: 12px; }
+.tb-autoclose { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 6px; color: var(--ink-soft); font-size: 12.5px; white-space: nowrap; cursor: pointer; }
+.tb-autoclose input { margin: 0; cursor: pointer; }
