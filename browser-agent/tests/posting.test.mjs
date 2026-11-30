@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { reserveVideo, postVideo, waitForUpload } from '../dist/posting.js';
+import { reserveVideo, postVideo, waitForUpload, uploadSlot, UPLOADS_PER_PROXY } from '../dist/posting.js';
 import { Operation } from '../dist/operation.js';
 import { navigateAccount } from '../dist/login.js';
 
@@ -77,10 +77,10 @@ test('waiting for the upload presses Retry when TikTok says it failed, and gives
     return { page, button, retries: () => retries };
   };
   const ok = fakePage(2, 1);
-  await waitForUpload(ok.page, ok.button, new Operation(() => true));
+  await waitForUpload(ok.page, ok.button, new Operation(() => true), undefined, [0, 0, 0]);
   assert.equal(ok.retries(), 2, 'two failed uploads were retried, then it finished');
   const bad = fakePage(9, 0);
-  await assert.rejects(waitForUpload(bad.page, bad.button, new Operation(() => true)), /UPLOAD_FAILED/);
+  await assert.rejects(waitForUpload(bad.page, bad.button, new Operation(() => true), undefined, [0, 0, 0]), /UPLOAD_FAILED/);
   assert.equal(bad.retries(), 3);
 });
 test('posting takes one file, skips reserved files per account and records confirmation', async () => {
@@ -115,4 +115,21 @@ test('posting takes one file, skips reserved files per account and records confi
   page.locator = () => ({ first: () => ({ isVisible: async () => false, getAttribute: async () => '/@other-account' }) });
   await assert.rejects(postVideo('https://fixture.invalid', session, { ...job, accountId: 4 }, new Operation(() => true)), /POST_MANUAL/);
   assert.equal(clicks, previousClicks, 'stale identity in original tab cannot authorize another upload account');
+});
+test('at most 2 uploads at once per proxy; the third waits (and says so) until one ends', async () => {
+  const op = new Operation(() => true);
+  assert.equal(UPLOADS_PER_PROXY, 2);
+  let waited = 0;
+  const a = await uploadSlot('http://proxy-a:1', op, () => waited++);
+  const b = await uploadSlot('http://proxy-a:1', op, () => waited++);
+  const other = await uploadSlot('http://proxy-b:1', op, () => waited++); // another proxy is not held up
+  assert.equal(waited, 0);
+  let third = null;
+  const pending = uploadSlot('http://proxy-a:1', op, () => waited++).then(r => { third = r; });
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(third, null, 'third upload on the same proxy waits'); assert.equal(waited, 1);
+  a(); a(); // releasing twice frees only one slot
+  await pending;
+  assert.equal(typeof third, 'function');
+  b(); third(); other();
 });

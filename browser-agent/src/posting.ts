@@ -22,7 +22,10 @@ export async function reserveVideo(origin: string, job: Job) {
   for (const file of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (!file.isFile() || !['.mp4', '.mov', '.webm'].includes(extname(file.name).toLowerCase())) continue;
     const video = join(job.folder, file.name);
-    const info = await stat(video);
+    // Several accounts share a scenario folder and may delete what they posted: a file listed a
+    // moment ago can be gone now — skip it (it was someone else's), never fail the whole run.
+    let info;
+    try { info = await stat(video); } catch { continue; }
     const key = createHash('sha256').update(JSON.stringify([video.toLowerCase(), info.size, info.mtimeMs])).digest('hex');
     const receipt = join(ledger, key + '.json');
     try {
@@ -65,7 +68,7 @@ async function takeLock(lock: string): Promise<boolean> {
 }
 
 /** What a post is doing right now, for the web ("Đăng video 2/3 · Đang tải lên 35%"). */
-export type PostStep = 'window' | 'login' | 'open' | 'file' | 'caption' | 'schedule' | 'upload' | 'submit' | 'confirm';
+export type PostStep = 'window' | 'login' | 'open' | 'queue' | 'file' | 'caption' | 'schedule' | 'upload' | 'submit' | 'confirm';
 export type PostProgress = { step: PostStep; upload?: number };
 export async function postVideo(origin: string, session: Session, job: Job, operation: Operation, onProgress?: (p: PostProgress) => void) {
   operation.check();
@@ -75,6 +78,7 @@ export async function postVideo(origin: string, session: Session, job: Job, oper
   const page = await mainPage(session.context);
   let submitted = false;
   let step = 'open upload page';
+  let releaseUpload: () => void = () => {};
   const at = (s: string, code: PostStep) => { step = s; onProgress?.({ step: code }); };
   onProgress?.({ step: 'open' });
   try {
@@ -83,9 +87,12 @@ export async function postVideo(origin: string, session: Session, job: Job, oper
     // TikTok Studio has no site profile-icon to read, so identity was proven at session open
     // (session.inspect on the main tab). Here, only guard against a logged-out redirect.
     if (new URL(page.url()).pathname.startsWith('/login')) throw new Error('POST_MANUAL');
-    at('choose video file', 'file');
     const input = page.locator('input[type="file"]').first();
     await input.waitFor({ state: 'attached', timeout: 30000 });
+    // Only a few uploads at once through one proxy: with many windows uploading together TikTok
+    // answers "Couldn't upload video. Try again later.". Held until this upload is done.
+    releaseUpload = await uploadSlot(session.job?.proxy?.server ?? 'direct', operation, () => onProgress?.({ step: 'queue' }));
+    at('choose video file', 'file');
     await input.setInputFiles(item.video);
     at('caption', 'caption');
     const caption = page.locator('[contenteditable="true"]').first();
@@ -102,6 +109,7 @@ export async function postVideo(origin: string, session: Session, job: Job, oper
     const button = page.locator('[data-e2e="post_video_button"]').first();
     await button.waitFor({ timeout: 90000 });
     await waitForUpload(page, button, operation, pct => onProgress?.({ step: 'upload', upload: pct }));
+    releaseUpload(); releaseUpload = () => {};
     operation.check();
     // Re-verify identity on the main-site tab (Studio can't show it) and that TikTok finished processing.
     if (new URL(page.url()).pathname.startsWith('/login') || await session.inspect() !== 'logged_in' || !await button.isEnabled()) throw new Error('POST_MANUAL');
@@ -123,12 +131,16 @@ export async function postVideo(origin: string, session: Session, job: Job, oper
     // manager (post-now and scheduled both redirect there; a live post shows the new item at top).
     const confirmed = page.getByText(/has been posted|Video posted|đã được đăng|Đã đăng video|has been scheduled|đã được lên lịch|scheduled for/i).first().waitFor({ timeout: 60000 });
     const left = page.waitForURL(u => { try { const p = new URL(u).pathname; return p.includes('/tiktokstudio') && !p.includes('/upload'); } catch { return false; } }, { timeout: 60000 });
-    await Promise.any([confirmed, left]);
+    // With "Content check lite" on, TikTok asks "Continue to post? The copyright check is
+    // incomplete…" after the click — answer "Post now", as a person posting would.
+    const stopWatch = acceptContinueToPost(page);
+    try { await Promise.any([confirmed, left]); } finally { stopWatch(); }
     // Only now, with TikTok's confirmation, may we remove the source file.
     let deleted = false;
     if (job.deleteAfter) { try { await unlink(item.video); deleted = true; } catch { /* keep if delete fails */ } }
     await saveJson(item.receipt, { jobId: job.id, state: deleted ? 'posted-deleted' : 'posted', file: basename(item.video) });
   } catch (e) {
+    releaseUpload();
     const manual = !submitted;
     // Failed BEFORE the Post click landed: TikTok never got it, so the video goes back to the pool
     // ('retry', tried at most 3 times). After the click the outcome is unknown: never reuse it.
@@ -145,12 +157,46 @@ export async function postVideo(origin: string, session: Session, job: Job, oper
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
+/** Uploads at once through one proxy (or this PC's own connection). */
+export const UPLOADS_PER_PROXY = 2;
+const uploading = new Map<string, number>();
+/** Wait for a free upload slot on this proxy (calling onWait once if it has to wait); resolves
+ *  to the release function. Polls, so a cancelled job simply stops waiting. */
+export async function uploadSlot(key: string, operation: Operation, onWait: () => void): Promise<() => void> {
+  let waited = false;
+  while ((uploading.get(key) ?? 0) >= UPLOADS_PER_PROXY) {
+    if (!waited) { waited = true; onWait(); }
+    operation.check(); await sleep(2000);
+  }
+  uploading.set(key, (uploading.get(key) ?? 0) + 1);
+  let released = false;
+  return () => { if (!released) { released = true; uploading.set(key, Math.max(0, (uploading.get(key) ?? 1) - 1)); } };
+}
+
+/** While waiting for TikTok's confirmation: answer its "Continue to post?" dialog (copyright check
+ *  still running) with "Post now" — only in that dialog. Returns the stop function. */
+function acceptContinueToPost(page: Page): () => void {
+  let stop = false;
+  void (async () => {
+    while (!stop) {
+      try {
+        const dialog = page.locator('[role="dialog"], .TUXModal').filter({ hasText: /Continue to post|Tiếp tục đăng/i }).first();
+        if (await dialog.isVisible().catch(() => false)) await dialog.getByRole('button', { name: /^\s*(Post now|Đăng ngay)\s*$/i }).first().click({ timeout: 3000 }).catch(() => {});
+      } catch { /* page gone / not this dialog */ }
+      await sleep(1000);
+    }
+  })();
+  return () => { stop = true; };
+}
+
+/** Wait before each Retry after "Couldn't upload video. Try again later." (TikTok means it). */
+const UPLOAD_RETRY_WAIT_MS = [20_000, 45_000, 90_000];
 const UPLOAD_LIMIT_MS = 25 * 60_000; // a big file over a shared proxy can take many minutes
 const UPLOAD_STALL_MS = 5 * 60_000;  // …but give up when its progress stops moving
 const UPLOAD_FAILED_TEXT = /Couldn.t upload|Upload failed|Không thể tải lên|Tải lên thất bại/i;
 /** TikTok enables Post once the upload and processing are done. Wait while the upload progresses;
  *  when TikTok says the upload failed, press its Retry (3 times at most). */
-export async function waitForUpload(page: Page, button: { isEnabled: () => Promise<boolean> }, operation: Operation, onUpload?: (pct: number) => void) {
+export async function waitForUpload(page: Page, button: { isEnabled: () => Promise<boolean> }, operation: Operation, onUpload?: (pct: number) => void, retryWaits: number[] = UPLOAD_RETRY_WAIT_MS) {
   const started = Date.now();
   let lastProgress = '', lastMove = Date.now(), retries = 0;
   while (!(await button.isEnabled().catch(() => false))) {
@@ -158,10 +204,12 @@ export async function waitForUpload(page: Page, button: { isEnabled: () => Promi
     const failed = await page.getByText(UPLOAD_FAILED_TEXT).first().isVisible().catch(() => false);
     if (failed) {
       if (retries >= 3) throw new Error('UPLOAD_FAILED');
+      // TikTok says "try again later": give it time BEFORE pressing Retry (checking for a stop).
+      for (const until = Date.now() + (retryWaits[retries] ?? 90_000); Date.now() < until;) { operation.check(); await sleep(Math.min(1000, Math.max(0, until - Date.now()))); }
       const dialog = page.locator('[role="dialog"], .TUXModal').filter({ hasText: UPLOAD_FAILED_TEXT }).first();
       const scope = (await dialog.isVisible().catch(() => false)) ? dialog : page;
       await scope.getByRole('button', { name: /^\s*(Retry|Thử lại)\s*$/i }).first().click({ timeout: 5000 }).catch(() => {});
-      retries++; lastMove = Date.now(); await sleep(3000); continue;
+      retries++; lastMove = Date.now(); await sleep(1500); continue;
     }
     // The upload card shows "35.09%": any change counts as progress.
     const progress = await page.evaluate(() => (document.body.innerText.match(/\b(\d{1,3}(?:\.\d+)?)%/) || [])[1] ?? '').catch(() => '');

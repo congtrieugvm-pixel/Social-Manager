@@ -18,7 +18,7 @@ import { browseFeed, type FeedProgress } from './feed.js';
 import { startManager, openManagerWindow, ensureShortcut, arrangeWindows, readArrange, type Tile } from './manager.js';
 import { ensureAutostart, disableAutostart, EXIT_NO_RESTART } from './autostart.js';
 
-const VERSION = '1.0.21';
+const VERSION = '1.0.22';
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function api<T>(s: Pick<Settings, 'origin'> & Partial<Settings>, route: string, body: unknown): Promise<T> {
   const payload = JSON.stringify(body).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
@@ -120,6 +120,8 @@ async function run() {
   // Several jobs run at once (one per account); the website sets how many windows this machine may keep open.
   let maxWindows = 3, opening = 0;
   const running = new Map<string, { operation: Operation; profileId?: string; kind: string; startedAt: number; hide?: HideProgress }>();
+  // Claimed jobs from the moment of the claim until execute() ends (running covers only part of it).
+  const inFlight = new Map<string, Job>();
   // For the Browser Manager tiles: last window status and when each window opened.
   const windowStatus = new Map<string, string>(), openedAt = new Map<string, number>();
   const mailReported = new Set<string>(); // profileIds whose captured mail token was already reported
@@ -281,7 +283,9 @@ async function run() {
           if (status === 'closed') { sessions.delete(id); scheduleArrange(); for (const k of [id, `${id}:handle`, `${id}:login`]) mailReported.delete(k); }
         }
         const sent = [...reports.values()].slice(0, 25); // the server reads at most 25 per sync
-        const knownJobs: string[] = [...sessions.values()].map(session => session.job.id).concat([...reports.keys()], [...running.keys()]);
+        // Every job this agent holds — including ones still waiting for their window (inFlight) —
+        // or the server hands them out again and they run twice.
+        const knownJobs: string[] = [...sessions.values()].map(session => session.job.id).concat([...reports.keys()], [...running.keys()], [...inFlight.keys()]);
         const capacity = Math.max(0, maxWindows - sessions.size - opening);
         const slots = Math.max(0, maxWindows + 2 - running.size);
         const sync = await api<{ allowed: string[]; job: { id: string; kind: string } | null; jobs?: Array<{ id: string; kind: string }>; maxWindows?: number; pollSeconds: number }>(s, 'sync', { runId, version: VERSION, capacity, slots, reports: sent, knownJobs });
@@ -293,8 +297,15 @@ async function run() {
         for (const r of running.values()) if (r.profileId && !allowed.has(r.profileId)) await r.operation.cancel().catch(() => {});
         for (const id of sessions.keys()) if (!allowed.has(id)) await close(id);
         for (const next of sync.jobs ?? (sync.job ? [sync.job] : [])) {
+          // Already being handled here (e.g. a post still waiting for its window): never run it twice.
+          if (inFlight.has(next.id) || running.has(next.id)) continue;
           try {
             const job = await api<Job>(s, 'claim', { id: next.id });
+            if (job.kind === 'close' && job.auto && job.profileId && ([...running.values()].some(r => r.profileId === job.profileId) || [...inFlight.values()].some(j => j.profileId === job.profileId))) {
+              // A window closed only to make room is never taken from a job still working in it.
+              reports.set(job.id, { jobId: job.id, done: true, error: 'PROFILE_BUSY' });
+              continue;
+            }
             if (job.kind === 'close') {
               // Stop whatever runs in that window, then close it.
               await cancelProfile(job.profileId!);
@@ -305,7 +316,8 @@ async function run() {
             // `allowed` came from the sync BEFORE this claim: a job that opens its own window must
             // allow its profile now, or its first check sees "not allowed" and stops (INTERRUPTED).
             if (job.profileId && opensOwnWindow(job)) allowed.add(job.profileId);
-            void execute(job);
+            inFlight.set(job.id, job);
+            void execute(job).finally(() => inFlight.delete(job.id));
           } catch { /* expired or cancelled meanwhile */ }
         }
         await sleep(running.size || sessions.size || reports.size ? 3000 : sync.pollSeconds * 1000);

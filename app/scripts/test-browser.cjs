@@ -344,6 +344,7 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     assert.ok([30, 31].includes(closes[0].account_id));
     sync = await s.sync(device, { runId: 'post-run', capacity: 0, slots: 6, knownJobs: known });
     assert.deepEqual(sync.jobs.map(j => j.kind), ['close'], 'closing never waits for a slot');
+    assert.equal((await s.claim(device, sync.jobs[0].id)).auto, true, 'the agent is told it is only to make room (refused if the window works)');
     sync = await s.sync(device, { runId: 'post-run', capacity: 0, slots: 6, knownJobs: [...known, sync.jobs[0].id] });
     assert.equal(row('browser_jobs').filter(j => j.device_id === device.id && j.kind === 'close').length, 1, 'no second close while one is on its way');
     sync = await s.sync(device, { runId: 'post-run', capacity: 1, slots: 6, knownJobs: known });

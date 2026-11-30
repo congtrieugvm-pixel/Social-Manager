@@ -4,7 +4,7 @@
 export interface PostProgress { posted: number; total: number; video?: number; step?: string; upload?: number; error?: string }
 
 export const POST_STEP_TEXT: Record<string, string> = {
-  window: "Đang mở trình duyệt", login: "Đang đăng nhập", open: "Mở trang đăng", file: "Chọn video",
+  window: "Đang mở trình duyệt", login: "Đang đăng nhập", open: "Mở trang đăng", queue: "Chờ lượt tải lên (cùng proxy)", file: "Chọn video",
   caption: "Điền caption", schedule: "Đặt lịch", upload: "Đang tải lên", submit: "Bấm Đăng", confirm: "Chờ TikTok xác nhận",
 };
 

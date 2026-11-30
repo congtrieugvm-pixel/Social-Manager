@@ -121,7 +121,9 @@ export const MAX_WINDOWS = 10;
 /** How long a post may wait in the queue (behind this account's other posts, or for a free window). */
 const POST_TTL = 6 * 3600;
 /** Steps a running post reports (agent posting.ts PostStep). */
-const POST_STEPS = ['window', 'login', 'open', 'file', 'caption', 'schedule', 'upload', 'submit', 'confirm'];
+/** A close that only makes room (not asked by the user): the agent refuses it while the window works. */
+const closeIsAuto = (payload: string | null) => { try { return JSON.parse(payload ?? '{}').auto === true; } catch { return false; } };
+const POST_STEPS = ['window', 'login', 'open', 'queue', 'file', 'caption', 'schedule', 'upload', 'submit', 'confirm'];
 export async function expireJobs(owner: number) {
   await db.update(jobs).set({ state: "expired" }).where(and(eq(jobs.ownerUserId, owner), inArray(jobs.state, pending), lt(jobs.expiresAt, now())));
 }
@@ -761,7 +763,7 @@ export async function claim(device: Device, jobId: string) {
         email: await decrypt(e.account.encEmail), mailPassword: await decrypt(e.account.encEmailPassword),
         recoveryEmail: await decrypt(e.account.encRecoveryEmail), mailRefreshToken: await decrypt(e.account.encMailToken), mailClientId: e.account.mailClientId,
       } : {};
-      payload = { accountId: j.accountId, profileId: p.id, username: e.account.username, password: opens && j.autofill ? await decrypt(e.account.encPassword) : null, twofa: opens && j.autofill ? await decrypt(e.account.enc2fa) : null, ...mail, autofill: !!j.autofill, proxy: opens ? await proxySecret(e.proxy) : null, ...(j.kind === 'post' ? JSON.parse(j.payload!) : {}), ...(j.kind === 'feed' && j.payload ? JSON.parse(j.payload) : {}), ...(selfOpening ? { reuse } : {}) };
+      payload = { accountId: j.accountId, profileId: p.id, username: e.account.username, password: opens && j.autofill ? await decrypt(e.account.encPassword) : null, twofa: opens && j.autofill ? await decrypt(e.account.enc2fa) : null, ...mail, autofill: !!j.autofill, proxy: opens ? await proxySecret(e.proxy) : null, ...(j.kind === 'post' ? JSON.parse(j.payload!) : {}), ...(j.kind === 'feed' && j.payload ? JSON.parse(j.payload) : {}), ...(selfOpening ? { reuse } : {}), ...(j.kind === 'close' && closeIsAuto(j.payload) ? { auto: true } : {}) };
     }
     const changed = await db.update(jobs).set({ state: "running" }).where(and(eq(jobs.id, j.id), inArray(jobs.state, ["claimed", "running"]))).returning({ id: jobs.id });
     if (!changed.length) fail("Lệnh đã bị hủy", 409);
