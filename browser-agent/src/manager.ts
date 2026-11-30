@@ -159,15 +159,25 @@ if ($done) { 'ok' } else { 'none' }`;
 export interface ArrangeSettings { auto: boolean; cols: number }
 const arrangeFile = join(root, 'arrange.json');
 export async function readArrange(): Promise<ArrangeSettings> {
-  try { const s = JSON.parse(await readFile(arrangeFile, 'utf8')); return { auto: s.auto === true, cols: clampCols(s.cols) }; }
-  catch { return { auto: false, cols: 0 }; }
+  // On unless the user turned it off: browsers go into the board by themselves.
+  try { const s = JSON.parse(await readFile(arrangeFile, 'utf8')); return { auto: s.auto !== false, cols: clampCols(s.cols) }; }
+  catch { return { auto: true, cols: 0 }; }
 }
 export async function writeArrange(s: ArrangeSettings) { await writeFile(arrangeFile, JSON.stringify({ auto: !!s.auto, cols: clampCols(s.cols) })); }
 const clampCols = (v: unknown) => { const n = Math.floor(Number(v)); return Number.isFinite(n) ? Math.min(6, Math.max(0, n)) : 0; };
 
-/** Tile the real Camoufox windows of these profiles (in this order) as an even grid over the
- *  primary screen's work area. 0 columns = automatic (about square). DPI-aware, and compensates
- *  Windows 10/11's invisible resize borders so neighbours touch. Resolves to how many it moved. */
+/** The board (Browser Manager) runs in an Edge app window with its own profile folder; that folder
+ *  in its command line is how it is found again. */
+const BOARD_DIR = join(root, 'manager-ui');
+const BOARD_MARK = 'SocialManagerBrowser\\manager-ui';
+/** Width of the board column at 100 % display scaling (scaled with the system DPI). */
+const BOARD_WIDTH = 400;
+
+/** Put the board in a column on the left of the primary screen's work area and tile the real
+ *  Camoufox windows of these profiles (in this order) as an even grid in the rest. 0 columns =
+ *  automatic (about square). DPI-aware; compensates Windows 10/11's invisible borders so
+ *  neighbours touch; uses the board's real width (Edge has a minimum). `raise` also brings them
+ *  above other apps (without taking the focus). Resolves to how many browser windows it moved. */
 export function arrangeWindows(profileIds: string[], cols: number, raise = false): Promise<number> {
   const ids = profileIds.filter(id => /^[a-f0-9-]{36}$/.test(id));
   if (!ids.length) return Promise.resolve(0);
@@ -178,6 +188,7 @@ using System; using System.Runtime.InteropServices;
 public class SmArrange {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
@@ -188,7 +199,32 @@ public class SmArrange {
 }
 "@
 [SmArrange]::SetProcessDPIAware() | Out-Null
+$raise = ${raise ? '$true' : '$false'}
 $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+# Where the visible frame is vs the window rect (invisible resize borders).
+function Frame($h) { $f = New-Object SmArrange+RECT; if ([SmArrange]::DwmGetWindowAttribute($h, 9, [ref]$f, 16) -ne 0) { [SmArrange]::GetWindowRect($h, [ref]$f) | Out-Null }; $f }
+function Place($h, $x, $y, $w, $hh) {
+  if ([SmArrange]::IsIconic($h) -or [SmArrange]::IsZoomed($h)) { [SmArrange]::ShowWindow($h, 9) | Out-Null }
+  $r = New-Object SmArrange+RECT; [SmArrange]::GetWindowRect($h, [ref]$r) | Out-Null
+  $f = Frame $h
+  $l = $f.L - $r.L; $t = $f.T - $r.T; $rr = $r.R - $f.R; $b = $r.B - $f.B
+  [SmArrange]::MoveWindow($h, $x - $l, $y - $t, $w + $l + $rr, $hh + $t + $b, $true) | Out-Null
+  if ($raise) { [SmArrange]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x0053) | Out-Null; [SmArrange]::SetWindowPos($h, [IntPtr](-2), 0, 0, 0, 0, 0x0053) | Out-Null }
+}
+# The board, docked as the left column; the browsers share the rest.
+$ax = $wa.X; $aw = $wa.Width
+$board = [IntPtr]::Zero
+foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*${BOARD_MARK}*' })) {
+  $h = (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue).MainWindowHandle
+  if ($h -and $h -ne [IntPtr]::Zero) { $board = $h; break }
+}
+if ($board -ne [IntPtr]::Zero) {
+  $scale = 1.0; try { $scale = [SmArrange]::GetDpiForSystem() / 96.0 } catch {}
+  Place $board $wa.X $wa.Y ([int](${BOARD_WIDTH} * $scale)) $wa.Height
+  $bf = Frame $board
+  $used = [Math]::Max(0, $bf.R - $wa.X)
+  $ax = $wa.X + $used; $aw = $wa.Width - $used
+}
 $procs = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '*camoufox*' })
 $wins = @()
 foreach ($id in @(${ids.map(id => `'${id}'`).join(',')})) {
@@ -203,18 +239,9 @@ $cols = ${Math.floor(cols)}
 if ($cols -le 0) { $cols = [int][Math]::Ceiling([Math]::Sqrt($n)) }
 $cols = [Math]::Min($cols, $n)
 $rows = [int][Math]::Ceiling($n / $cols)
-$cw = [int][Math]::Floor($wa.Width / $cols); $ch = [int][Math]::Floor($wa.Height / $rows)
+$cw = [int][Math]::Floor($aw / $cols); $ch = [int][Math]::Floor($wa.Height / $rows)
 for ($i = 0; $i -lt $n; $i++) {
-  $h = $wins[$i]
-  if ([SmArrange]::IsIconic($h) -or [SmArrange]::IsZoomed($h)) { [SmArrange]::ShowWindow($h, 9) | Out-Null }
-  $x = $wa.X + ($i % $cols) * $cw; $y = $wa.Y + [Math]::Floor($i / $cols) * $ch
-  $r = New-Object SmArrange+RECT; $f = New-Object SmArrange+RECT
-  [SmArrange]::GetWindowRect($h, [ref]$r) | Out-Null
-  $l = 0; $t = 0; $rr = 0; $b = 0
-  if ([SmArrange]::DwmGetWindowAttribute($h, 9, [ref]$f, 16) -eq 0) { $l = $f.L - $r.L; $t = $f.T - $r.T; $rr = $r.R - $f.R; $b = $r.B - $f.B }
-  [SmArrange]::MoveWindow($h, $x - $l, $y - $t, $cw + $l + $rr, $ch + $t + $b, $true) | Out-Null
-  # Raise it above other apps without taking the focus (topmost, then back to normal).
-  if (${raise ? '$true' : '$false'}) { [SmArrange]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x0053) | Out-Null; [SmArrange]::SetWindowPos($h, [IntPtr](-2), 0, 0, 0, 0, 0x0053) | Out-Null }
+  Place $wins[$i] ($ax + ($i % $cols) * $cw) ($wa.Y + [Math]::Floor($i / $cols) * $ch) $cw $ch
 }
 "$n"`;
   return new Promise(resolve => {
@@ -222,6 +249,30 @@ for ($i = 0; $i -lt $n; $i++) {
       resolve(error ? 0 : Number(String(stdout).trim().split(/\s+/).pop()) || 0);
     });
   });
+}
+
+/** Is the board open? 'window' once its window exists. */
+function boardState(): Promise<'window' | 'process' | 'none'> {
+  const script = `$w = 'none'; foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*${BOARD_MARK}*' })) { if ($w -eq 'none') { $w = 'process' }; $h = (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue).MainWindowHandle; if ($h -and $h -ne [IntPtr]::Zero) { $w = 'window' } }; $w`;
+  return new Promise(resolve => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 15000 }, (error, stdout) => {
+    const v = String(stdout).trim(); resolve(error ? 'none' : v === 'window' || v === 'process' ? v : 'none');
+  }));
+}
+const edgePath = () => [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA]
+  .filter(Boolean).map(base => join(base!, 'Microsoft', 'Edge', 'Application', 'msedge.exe')).find(p => existsSync(p));
+function launchBoard(url: string, size: string) {
+  const edge = edgePath();
+  if (!edge) return false;
+  spawn(edge, [`--app=${url}`, `--window-size=${size}`, '--window-position=0,0', `--user-data-dir=${BOARD_DIR}`, '--no-first-run'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+  return true;
+}
+/** Open the board if it isn't (when a browser feature starts), and wait for its window so it can
+ *  be docked. Resolves true if it was opened now. */
+export async function ensureBoard(url: string): Promise<boolean> {
+  if (await boardState() !== 'none') return false;
+  if (!launchBoard(url, '420,900')) return false;
+  for (let i = 0; i < 20; i++) { await new Promise(r => setTimeout(r, 500)); if (await boardState() === 'window') break; }
+  return true;
 }
 
 /** `main.js manager`: open the running agent's Browser Manager in an Edge app window. */
@@ -233,13 +284,8 @@ export async function openManagerWindow() {
     execFile('powershell.exe', ['-NoProfile', '-Command', "Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show('Chương trình Social Manager Browser chưa chạy. Mở Start trước rồi thử lại.', 'Browser Manager') | Out-Null"], { windowsHide: true });
     return;
   }
-  const edge = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA]
-    .filter(Boolean).map(base => join(base!, 'Microsoft', 'Edge', 'Application', 'msedge.exe')).find(p => existsSync(p));
-  if (edge) {
-    spawn(edge, [`--app=${info.url}`, '--window-size=1440,900', `--user-data-dir=${join(root, 'manager-ui')}`, '--no-first-run'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
-  } else {
-    spawn('cmd.exe', ['/c', 'start', '""', info.url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-  }
+  if (await boardState() !== 'none') return; // already open: the agent docks it with the browsers
+  if (!launchBoard(info.url, '1440,900')) spawn('cmd.exe', ['/c', 'start', '""', info.url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
 
 /** Desktop shortcut "Browser Manager" (created once; never overwritten). */

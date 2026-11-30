@@ -60,6 +60,23 @@ main { padding:20px 22px 40px; }
 .toast { position:fixed; right:18px; bottom:18px; padding:9px 14px; border-radius:9px; background:var(--ink); color:var(--paper); font-size:13px; box-shadow:var(--shadow); opacity:0; transform:translateY(6px); transition:opacity .2s, transform .2s; pointer-events:none; }
 .toast.show { opacity:1; transform:none; }
 @media (prefers-reduced-motion: reduce) { .toast { transition:none; } }
+/* Docked as the left column next to the tiled browsers: a compact list (the real windows are right there). */
+@media (max-width: 640px) {
+  header { padding:10px 12px; gap:8px; }
+  h1 { font-size:16px; flex-basis:100%; }
+  #sizes { display:none; }
+  .arr { gap:6px; }
+  .seg button { padding:4px 8px; min-height:28px; }
+  .btn { min-height:30px; padding:0 10px; }
+  main { padding:10px 12px 24px; }
+  .grid { grid-template-columns:1fr !important; gap:8px; }
+  .shot { display:none; }
+  .tile { border-radius:10px; box-shadow:none; }
+  .top { padding:8px 10px; }
+  .foot { padding:6px 10px 8px; flex-wrap:wrap; border-top:0; }
+  .task { flex-basis:100%; }
+  .empty { padding:40px 8px; }
+}
 .banner { margin:0 0 16px; padding:10px 14px; border-radius:9px; background:var(--warn-soft); color:var(--warn); font-size:13px; display:none; }
 </style>
 </head>
@@ -83,7 +100,7 @@ main { padding:20px 22px 40px; }
 <main>
   <div class="banner" id="banner" role="alert">Mất kết nối với chương trình Social Manager Browser. Đang thử lại…</div>
   <div class="grid" id="grid" aria-live="polite"></div>
-  <div class="empty" id="empty" hidden><b>Chưa có trình duyệt nào đang mở</b><span>Mở trình duyệt hoặc Ẩn bài từ trang quản lý TikTok, cửa sổ sẽ hiện ở đây.</span></div>
+  <div class="empty" id="empty" hidden><b>Chưa có trình duyệt nào đang mở</b><span>Mở trình duyệt, Đăng bài, Ẩn bài hay Lướt feed từ trang quản lý TikTok: các trình duyệt sẽ tự vào đây và tự xếp gọn bên cạnh bảng.</span></div>
 </main>
 <script>
 (function () {
@@ -220,7 +237,9 @@ main { padding:20px 22px 40px; }
     post('/api/close-all').then(refresh);
   };
 
-  function loop() { if (!document.hidden) { refresh(); Object.keys(tiles).forEach(loadShot); } }
+  // Docked as a narrow column the real windows are beside it: no screenshots needed.
+  function narrow() { return window.innerWidth <= 640; }
+  function loop() { if (!document.hidden) { refresh(); if (!narrow()) Object.keys(tiles).forEach(loadShot); } }
   loop(); setInterval(loop, 1000);
   document.addEventListener('visibilitychange', loop);
 })();

@@ -15,10 +15,10 @@ import { postVideo, type PostProgress } from './posting.js';
 import { opensOwnWindow } from './jobs.js';
 import { hidePosts, waitForLogin, type HideProgress } from './hide.js';
 import { browseFeed, type FeedProgress } from './feed.js';
-import { startManager, openManagerWindow, ensureShortcut, arrangeWindows, readArrange, type Tile } from './manager.js';
+import { startManager, openManagerWindow, ensureShortcut, arrangeWindows, readArrange, ensureBoard, type Tile } from './manager.js';
 import { ensureAutostart, disableAutostart, EXIT_NO_RESTART } from './autostart.js';
 
-const VERSION = '1.0.22';
+const VERSION = '1.0.23';
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function api<T>(s: Pick<Settings, 'origin'> & Partial<Settings>, route: string, body: unknown): Promise<T> {
   const payload = JSON.stringify(body).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
@@ -131,13 +131,24 @@ async function run() {
   const stopFile = join(root, 'stop'); await unlink(stopFile).catch(() => {});
   await writeFile(join(root, 'running.pid'), String(process.pid));
   // "Tự sắp xếp" (Browser Manager): re-tile the windows shortly after one opens or closes.
+  // Browsers go into the board by themselves: when a window opens or a job starts in one, open the
+  // board if needed (left column) and tile the windows beside it, brought to the front ("show").
+  // When one closes, re-tile only (never cover what the user is doing).
   let arrangeTimer: ReturnType<typeof setTimeout> | undefined;
-  const scheduleArrange = () => {
+  let arrangeShow = false;
+  const scheduleArrange = (show = false) => {
+    arrangeShow ||= show;
     clearTimeout(arrangeTimer);
-    arrangeTimer = setTimeout(() => { void readArrange().then(cfg => {
-      const ids = [...sessions.keys()].sort((a, b) => (openedAt.get(a) ?? 0) - (openedAt.get(b) ?? 0));
-      if (cfg.auto && ids.length) return arrangeWindows(ids, cfg.cols);
-    }).catch(() => {}); }, 1500);
+    arrangeTimer = setTimeout(() => {
+      const raise = arrangeShow; arrangeShow = false;
+      void (async () => {
+        const cfg = await readArrange();
+        const ids = [...sessions.keys()].sort((a, b) => (openedAt.get(a) ?? 0) - (openedAt.get(b) ?? 0));
+        if (!cfg.auto || !ids.length) return;
+        if (raise && manager?.url) await ensureBoard(manager.url);
+        await arrangeWindows(ids, cfg.cols, raise);
+      })().catch(() => {});
+    }, 1500);
   };
   async function close(id: string) {
     const session = sessions.get(id); if (!session) return;
@@ -163,7 +174,7 @@ async function run() {
     opening++;
     try {
       await startGate(); task.check();
-      const session = await openSession(s.origin, job, task); sessions.set(job.profileId!, session); openedAt.set(job.profileId!, Date.now()); scheduleArrange();
+      const session = await openSession(s.origin, job, task); sessions.set(job.profileId!, session); openedAt.set(job.profileId!, Date.now()); scheduleArrange(true);
       return session;
     } finally { opening--; }
   }
@@ -181,6 +192,8 @@ async function run() {
       }
     }
     running.set(job.id, { operation: task, profileId: job.profileId, kind: job.kind, startedAt: Date.now() });
+    // A job starting in a window that is already open: show the board and the windows too.
+    if (['post', 'hide', 'feed'].includes(job.kind) && job.profileId && sessions.has(job.profileId)) scheduleArrange(true);
     try {
       if (journal.includes(job.id)) { reports.set(job.id, { jobId: job.id, profileId: job.profileId, status: 'interrupted', done: true, error: 'INTERRUPTED' }); return; }
       await remember(job.id);
