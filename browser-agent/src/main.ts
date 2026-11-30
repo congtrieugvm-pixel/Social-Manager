@@ -15,10 +15,11 @@ import { postVideo, saveDebug, type PostProgress } from './posting.js';
 import { opensOwnWindow } from './jobs.js';
 import { hidePosts, waitForLogin, type HideProgress } from './hide.js';
 import { browseFeed, type FeedProgress } from './feed.js';
-import { startManager, openManagerWindow, ensureShortcut, arrangeWindows, readArrange, ensureBoard, type Tile } from './manager.js';
+import { startManager, openManagerWindow, ensureShortcut, readArrange, ensureBoard, type Tile } from './manager.js';
+import { Glue, GLUE_SOURCE } from './glue.js';
 import { ensureAutostart, disableAutostart, EXIT_NO_RESTART } from './autostart.js';
 
-const VERSION = '1.0.24';
+const VERSION = '1.0.25';
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function api<T>(s: Pick<Settings, 'origin'> & Partial<Settings>, route: string, body: unknown): Promise<T> {
   const payload = JSON.stringify(body).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
@@ -130,25 +131,27 @@ async function run() {
   let allowed = new Set<string>();
   const stopFile = join(root, 'stop'); await unlink(stopFile).catch(() => {});
   await writeFile(join(root, 'running.pid'), String(process.pid));
-  // "Tự sắp xếp" (Browser Manager): re-tile the windows shortly after one opens or closes.
-  // Browsers go into the board by themselves: when a window opens or a job starts in one, open the
-  // board if needed (left column) and tile the windows beside it, brought to the front ("show").
-  // When one closes, re-tile only (never cover what the user is doing).
+  // "Tự sắp xếp" (Browser Manager): the browsers live INSIDE the board. The glue helper (src/glue.ts)
+  // keeps every window in its cell of the board's stage, follows the board, hides with it and keeps
+  // them off the taskbar. When a window opens or a job starts in one, the board is opened if needed
+  // and brought up with its browsers ("show"); a window closing only re-tiles.
+  const glueFile = join(root, 'glue.cs');
+  await writeFile(glueFile, GLUE_SOURCE);
+  const glue = new Glue(glueFile);
+  let stageSide = 0; // the board's list column, in screen pixels (reported by the board page)
+  const pushGlue = async (raise = false) => {
+    const cfg = await readArrange();
+    const ids = [...sessions.keys()].sort((a, b) => (openedAt.get(a) ?? 0) - (openedAt.get(b) ?? 0));
+    if (raise && cfg.auto && ids.length && manager?.url) await ensureBoard(manager.url);
+    glue.update({ ids, cols: cfg.cols, side: stageSide, on: cfg.auto, raise });
+    return ids.length;
+  };
   let arrangeTimer: ReturnType<typeof setTimeout> | undefined;
   let arrangeShow = false;
   const scheduleArrange = (show = false) => {
     arrangeShow ||= show;
     clearTimeout(arrangeTimer);
-    arrangeTimer = setTimeout(() => {
-      const raise = arrangeShow; arrangeShow = false;
-      void (async () => {
-        const cfg = await readArrange();
-        const ids = [...sessions.keys()].sort((a, b) => (openedAt.get(a) ?? 0) - (openedAt.get(b) ?? 0));
-        if (!cfg.auto || !ids.length) return;
-        if (raise && manager?.url) await ensureBoard(manager.url);
-        await arrangeWindows(ids, cfg.cols, raise);
-      })().catch(() => {});
-    }, 1500);
+    arrangeTimer = setTimeout(() => { const raise = arrangeShow; arrangeShow = false; void pushGlue(raise).catch(() => {}); }, 800);
   };
   async function close(id: string) {
     const session = sessions.get(id); if (!session) return;
@@ -282,6 +285,8 @@ async function run() {
       page: id => { const pages = sessions.get(id)?.context.pages() ?? []; return pages.filter(p => !p.isClosed()).at(-1); },
       close: async id => { await cancelProfile(id); await close(id); },
       limit: () => ({ max: maxWindows, used: sessions.size, opening }),
+      arrange: raise => pushGlue(raise),
+      stage: px => { if (px !== stageSide) { stageSide = px; void pushGlue(false).catch(() => {}); } },
     }).catch(() => null);
     const agentDir = fileURLToPath(new URL('..', import.meta.url));
     if (manager?.url) ensureShortcut(agentDir);
@@ -352,6 +357,7 @@ async function run() {
     while (running.size) await sleep(250);
     for (const id of sessions.keys()) await close(id);
     await api(s, 'sync', { runId, capacity: 0, slots: 0, reports: [...reports.values()] }).catch(() => {});
+    glue.stop();
     await manager?.close().catch(() => {});
     clearInterval(watchdog); guard.close(); await unlink(join(root, 'running.pid')).catch(() => {});
   }

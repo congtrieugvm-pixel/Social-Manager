@@ -21,6 +21,10 @@ export interface ManagerHost {
   page(profileId: string): Page | undefined;
   close(profileId: string): Promise<void>;
   limit(): { max: number; used: number; opening: number };
+  /** Re-tile the browsers inside the board now (raise: bring the board and them to the front). Resolves to how many. */
+  arrange(raise: boolean): Promise<number>;
+  /** Width of the board's list column in screen pixels (the browsers fill the stage right of it). */
+  stage(px: number): void;
 }
 
 const PORTS = [47831, 47832, 47833, 47834, 47835];
@@ -94,9 +98,13 @@ export async function startManager(host: ManagerHost, options: { ports?: number[
       const current = await readArrange();
       const next = { auto: url.searchParams.has('auto') ? url.searchParams.get('auto') === '1' : current.auto, cols: url.searchParams.has('cols') ? clampCols(url.searchParams.get('cols')) : current.cols };
       await writeArrange(next);
-      const order = [...hostApi.tiles()].sort((a, b) => a.openedAt - b.openedAt).map(t => t.profileId);
-      // A click on "Sắp xếp" shows the grid on top; the automatic re-tiling never covers your work.
-      return send(res, 200, JSON.stringify({ ok: true, ...next, arranged: await arrangeWindows(order, next.cols, true) }));
+      return send(res, 200, JSON.stringify({ ok: true, ...next, arranged: next.auto ? await hostApi.arrange(true) : 0 }));
+    }
+    // The board page reports where its stage starts (its list column width in screen pixels).
+    if (req.method === 'POST' && url.pathname === '/api/stage') {
+      const px = Math.floor(Number(url.searchParams.get('w')));
+      if (Number.isFinite(px) && px >= 0 && px <= 4000) hostApi.stage(px);
+      return send(res, 200, '{"ok":true}');
     }
     if (req.method === 'POST' && url.pathname === '/api/close-all') {
       for (const t of hostApi.tiles()) await hostApi.close(t.profileId).catch(() => {});
@@ -170,87 +178,6 @@ const clampCols = (v: unknown) => { const n = Math.floor(Number(v)); return Numb
  *  in its command line is how it is found again. */
 const BOARD_DIR = join(root, 'manager-ui');
 const BOARD_MARK = 'SocialManagerBrowser\\manager-ui';
-/** Width of the board column at 100 % display scaling (scaled with the system DPI). */
-const BOARD_WIDTH = 400;
-
-/** Put the board in a column on the left of the primary screen's work area and tile the real
- *  Camoufox windows of these profiles (in this order) as an even grid in the rest. 0 columns =
- *  automatic (about square). DPI-aware; compensates Windows 10/11's invisible borders so
- *  neighbours touch; uses the board's real width (Edge has a minimum). `raise` also brings them
- *  above other apps (without taking the focus). Resolves to how many browser windows it moved. */
-export function arrangeWindows(profileIds: string[], cols: number, raise = false): Promise<number> {
-  const ids = profileIds.filter(id => /^[a-f0-9-]{36}$/.test(id));
-  if (!ids.length) return Promise.resolve(0);
-  const script = `
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type @"
-using System; using System.Runtime.InteropServices;
-public class SmArrange {
-  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
-  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-  [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
-  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
-  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
-  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool r);
-  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint f);
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
-}
-"@
-[SmArrange]::SetProcessDPIAware() | Out-Null
-$raise = ${raise ? '$true' : '$false'}
-$wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-# Where the visible frame is vs the window rect (invisible resize borders).
-function Frame($h) { $f = New-Object SmArrange+RECT; if ([SmArrange]::DwmGetWindowAttribute($h, 9, [ref]$f, 16) -ne 0) { [SmArrange]::GetWindowRect($h, [ref]$f) | Out-Null }; $f }
-function Place($h, $x, $y, $w, $hh) {
-  if ([SmArrange]::IsIconic($h) -or [SmArrange]::IsZoomed($h)) { [SmArrange]::ShowWindow($h, 9) | Out-Null }
-  $r = New-Object SmArrange+RECT; [SmArrange]::GetWindowRect($h, [ref]$r) | Out-Null
-  $f = Frame $h
-  $l = $f.L - $r.L; $t = $f.T - $r.T; $rr = $r.R - $f.R; $b = $r.B - $f.B
-  [SmArrange]::MoveWindow($h, $x - $l, $y - $t, $w + $l + $rr, $hh + $t + $b, $true) | Out-Null
-  if ($raise) { [SmArrange]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x0053) | Out-Null; [SmArrange]::SetWindowPos($h, [IntPtr](-2), 0, 0, 0, 0, 0x0053) | Out-Null }
-}
-# The board, docked as the left column; the browsers share the rest.
-$ax = $wa.X; $aw = $wa.Width
-$board = [IntPtr]::Zero
-foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*${BOARD_MARK}*' })) {
-  $h = (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue).MainWindowHandle
-  if ($h -and $h -ne [IntPtr]::Zero) { $board = $h; break }
-}
-if ($board -ne [IntPtr]::Zero) {
-  $scale = 1.0; try { $scale = [SmArrange]::GetDpiForSystem() / 96.0 } catch {}
-  Place $board $wa.X $wa.Y ([int](${BOARD_WIDTH} * $scale)) $wa.Height
-  $bf = Frame $board
-  $used = [Math]::Max(0, $bf.R - $wa.X)
-  $ax = $wa.X + $used; $aw = $wa.Width - $used
-}
-$procs = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '*camoufox*' })
-$wins = @()
-foreach ($id in @(${ids.map(id => `'${id}'`).join(',')})) {
-  foreach ($p in ($procs | Where-Object { $_.CommandLine -like "*$id*" })) {
-    $h = (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue).MainWindowHandle
-    if ($h -and $h -ne [IntPtr]::Zero) { $wins += $h; break }
-  }
-}
-$n = $wins.Count
-if ($n -eq 0) { '0'; return }
-$cols = ${Math.floor(cols)}
-if ($cols -le 0) { $cols = [int][Math]::Ceiling([Math]::Sqrt($n)) }
-$cols = [Math]::Min($cols, $n)
-$rows = [int][Math]::Ceiling($n / $cols)
-$cw = [int][Math]::Floor($aw / $cols); $ch = [int][Math]::Floor($wa.Height / $rows)
-for ($i = 0; $i -lt $n; $i++) {
-  Place $wins[$i] ($ax + ($i % $cols) * $cw) ($wa.Y + [Math]::Floor($i / $cols) * $ch) $cw $ch
-}
-"$n"`;
-  return new Promise(resolve => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 30000 }, (error, stdout) => {
-      resolve(error ? 0 : Number(String(stdout).trim().split(/\s+/).pop()) || 0);
-    });
-  });
-}
-
 /** Is the board open? 'window' once its window exists. */
 function boardState(): Promise<'window' | 'process' | 'none'> {
   const script = `$w = 'none'; foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*${BOARD_MARK}*' })) { if ($w -eq 'none') { $w = 'process' }; $h = (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue).MainWindowHandle; if ($h -and $h -ne [IntPtr]::Zero) { $w = 'window' } }; $w`;
@@ -263,14 +190,14 @@ const edgePath = () => [process.env['ProgramFiles(x86)'], process.env.ProgramFil
 function launchBoard(url: string, size: string) {
   const edge = edgePath();
   if (!edge) return false;
-  spawn(edge, [`--app=${url}`, `--window-size=${size}`, '--window-position=0,0', `--user-data-dir=${BOARD_DIR}`, '--no-first-run', '--disable-features=Translate,msTranslate,msEdgeTranslate'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+  spawn(edge, [`--app=${url}`, `--window-size=${size}`, '--window-position=0,0', `--user-data-dir=${BOARD_DIR}`, '--no-first-run', '--start-maximized', '--disable-features=Translate,msTranslate,msEdgeTranslate'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
   return true;
 }
-/** Open the board if it isn't (when a browser feature starts), and wait for its window so it can
- *  be docked. Resolves true if it was opened now. */
+/** Open the board (maximized: its stage holds the browsers) if it isn't open when a browser feature
+ *  starts, and wait for its window. Resolves true if it was opened now. */
 export async function ensureBoard(url: string): Promise<boolean> {
   if (await boardState() !== 'none') return false;
-  if (!launchBoard(url, '420,900')) return false;
+  if (!launchBoard(url, '1440,900')) return false;
   for (let i = 0; i < 20; i++) { await new Promise(r => setTimeout(r, 500)); if (await boardState() === 'window') break; }
   return true;
 }
@@ -284,7 +211,7 @@ export async function openManagerWindow() {
     execFile('powershell.exe', ['-NoProfile', '-Command', "Add-Type -AssemblyName PresentationFramework; [System.Windows.MessageBox]::Show('Chương trình Social Manager Browser chưa chạy. Mở Start trước rồi thử lại.', 'Browser Manager') | Out-Null"], { windowsHide: true });
     return;
   }
-  if (await boardState() !== 'none') return; // already open: the agent docks it with the browsers
+  if (await boardState() !== 'none') return; // already open (the browsers are inside it)
   if (!launchBoard(info.url, '1440,900')) spawn('cmd.exe', ['/c', 'start', '""', info.url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
 

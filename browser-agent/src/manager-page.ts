@@ -78,20 +78,43 @@ main { padding:20px 22px 40px; }
   .task { flex-basis:100%; }
   .empty { padding:40px 8px; }
 }
+/* "Gom vào bảng": this page is a big window; the list is the left column and the real browser
+   windows are held in the dark stage on the right by the agent (src/glue.ts). */
+.stage { display:none; }
+body.docked { display:grid; grid-template-columns:340px minmax(0,1fr); height:100vh; overflow:hidden; }
+body.docked .side { overflow:auto; border-right:1px solid var(--line); }
+body.docked .stage { display:grid; place-items:center; background:var(--shot); text-align:center; }
+.stage-hint { display:grid; gap:6px; max-width:420px; padding:24px; color:#8a93a3; font-size:13px; }
+.stage-hint b { color:#d5dae1; font-size:15px; font-weight:600; }
+body.docked header { padding:10px 12px; gap:8px; }
+body.docked h1 { font-size:16px; flex-basis:100%; }
+body.docked #sizes { display:none; }
+body.docked .arr { gap:6px; }
+body.docked .seg button { padding:4px 8px; min-height:28px; }
+body.docked .btn { min-height:30px; padding:0 10px; }
+body.docked main { padding:10px 12px 24px; }
+body.docked .grid { grid-template-columns:1fr !important; gap:8px; }
+body.docked .shot { display:none; }
+body.docked .tile { border-radius:10px; box-shadow:none; }
+body.docked .top { padding:8px 10px; }
+body.docked .foot { padding:6px 10px 8px; flex-wrap:wrap; border-top:0; }
+body.docked .task { flex-basis:100%; }
+body.docked .empty { padding:40px 8px; }
 .banner { margin:0 0 16px; padding:10px 14px; border-radius:9px; background:var(--warn-soft); color:var(--warn); font-size:13px; display:none; }
 </style>
 </head>
-<body>
+<body class="docked">
+<div class="side" id="side">
 <header>
   <h1>Browser Manager</h1>
   <span class="count" id="count"><span class="dot"></span><span><b id="used">0</b>/<span id="max">–</span> luồng</span><span id="opening"></span></span>
   <span class="spacer"></span>
   <div class="arr" role="group" aria-label="Sắp xếp cửa sổ trình duyệt">
-    <button class="btn primary" id="arrange" disabled title="Đặt các cửa sổ trình duyệt thật thành lưới gọn trên màn hình">Sắp xếp cửa sổ</button>
+    <button class="btn primary" id="arrange" disabled title="Xếp lại các trình duyệt thành lưới gọn trong bảng và đưa lên trên">Xếp lại</button>
     <div class="seg" role="group" aria-label="Số cột khi sắp xếp" id="cols">
       <button data-cols="0">Tự động</button><button data-cols="2">2 cột</button><button data-cols="3">3 cột</button><button data-cols="4">4 cột</button>
     </div>
-    <label class="check" title="Tự xếp lại mỗi khi có cửa sổ mở hoặc đóng (kể cả khi bảng này đang đóng)"><input type="checkbox" id="auto">Tự sắp xếp</label>
+    <label class="check" title="Bật: các trình duyệt nằm gọn trong bảng này, đi theo bảng, không nhảy ra ngoài. Tắt: thành cửa sổ rời như bình thường."><input type="checkbox" id="auto">Gom vào bảng</label>
   </div>
   <div class="seg" role="group" aria-label="Cỡ ô xem trước" id="sizes">
     <button data-size="280px">Nhỏ</button><button data-size="380px">Vừa</button><button data-size="560px">Lớn</button><button data-size="760px">Rất lớn</button>
@@ -101,8 +124,10 @@ main { padding:20px 22px 40px; }
 <main>
   <div class="banner" id="banner" role="alert">Mất kết nối với chương trình Social Manager Browser. Đang thử lại…</div>
   <div class="grid" id="grid" aria-live="polite"></div>
-  <div class="empty" id="empty" hidden><b>Chưa có trình duyệt nào đang mở</b><span>Mở trình duyệt, Đăng bài, Ẩn bài hay Lướt feed từ trang quản lý TikTok: các trình duyệt sẽ tự vào đây và tự xếp gọn bên cạnh bảng.</span></div>
+  <div class="empty" id="empty" hidden><b>Chưa có trình duyệt nào đang mở</b><span>Mở trình duyệt, Đăng bài, Ẩn bài hay Lướt feed từ trang quản lý TikTok: các trình duyệt sẽ tự vào bảng này.</span></div>
 </main>
+</div>
+<section class="stage" id="stage" aria-label="Vùng trình duyệt"><div class="stage-hint"><b>Các trình duyệt đang mở nằm gọn ở đây</b><span>Mở trình duyệt, Đăng bài, Ẩn bài hay Lướt feed từ trang quản lý TikTok: cửa sổ sẽ tự vào vùng này. Kéo hay đổi cỡ bảng thì cả cụm đi theo.</span></div></section>
 <script>
 (function () {
   var token = new URLSearchParams(location.search).get('t') || '';
@@ -124,18 +149,31 @@ main { padding:20px 22px 40px; }
   var toastEl = document.createElement('div'); toastEl.className = 'toast'; toastEl.setAttribute('role', 'status'); document.body.append(toastEl);
   var toastTimer;
   function toast(text) { toastEl.textContent = text; toastEl.className = 'toast show'; clearTimeout(toastTimer); toastTimer = setTimeout(function () { toastEl.className = 'toast'; }, 2600); }
-  var arrange = { auto: false, cols: 0 };
+  var arrange = { auto: true, cols: 0 };
+  // Where the stage starts (the list column's width in screen pixels), for the agent that holds
+  // the browser windows in it. Re-sent now and then (the agent may have restarted).
+  var lastW = -1, ticks = 0;
+  function reportStage() {
+    if (!document.body.classList.contains('docked')) return;
+    var w = Math.round(document.getElementById('side').getBoundingClientRect().width * (window.devicePixelRatio || 1));
+    if (w === lastW) return;
+    lastW = w;
+    fetch('/api/stage' + q + '&w=' + w, { method: 'POST' }).catch(function () { lastW = -1; });
+  }
+  window.addEventListener('resize', reportStage);
   function showArrange() {
     document.querySelectorAll('#cols button').forEach(function (b) { b.setAttribute('aria-pressed', String(Number(b.dataset.cols) === arrange.cols)); });
     document.getElementById('auto').checked = arrange.auto;
+    document.body.classList.toggle('docked', !!arrange.auto);
+    lastW = -1; reportStage();
   }
   function sendArrange(params) {
-    var btn = document.getElementById('arrange'); btn.disabled = true; btn.textContent = 'Đang sắp xếp…';
+    var btn = document.getElementById('arrange'); btn.disabled = true; btn.textContent = 'Đang xếp…';
     return fetch('/api/arrange' + q + params, { method: 'POST' }).then(function (r) { return r.ok ? r.json() : null; }, function () { return null; }).then(function (r) {
-      btn.textContent = 'Sắp xếp cửa sổ'; btn.disabled = !Object.keys(tiles).length;
+      btn.textContent = 'Xếp lại'; btn.disabled = !Object.keys(tiles).length;
       if (!r) { toast('Không sắp xếp được cửa sổ'); return; }
       arrange = { auto: r.auto, cols: r.cols }; showArrange();
-      toast(r.arranged ? 'Đã xếp ' + r.arranged + ' cửa sổ' : 'Chưa tìm thấy cửa sổ trình duyệt nào');
+      toast(!r.auto ? 'Đã tắt gom vào bảng: trình duyệt thành cửa sổ rời' : r.arranged ? 'Đã gom ' + r.arranged + ' trình duyệt vào bảng' : 'Chưa có trình duyệt nào đang mở');
     });
   }
   fetch('/api/arrange' + q, { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (s) { if (s) { arrange = s; showArrange(); } }).catch(function () {});
@@ -215,7 +253,7 @@ main { padding:20px 22px 40px; }
       document.getElementById('opening').textContent = s.opening ? '· ' + s.opening + ' đang mở' : '';
       document.getElementById('count').className = 'count' + (s.tiles.length ? ' live' : '');
       document.getElementById('closeAll').disabled = !s.tiles.length;
-      if (document.getElementById('arrange').textContent === 'Sắp xếp cửa sổ') document.getElementById('arrange').disabled = !s.tiles.length;
+      if (document.getElementById('arrange').textContent === 'Xếp lại') document.getElementById('arrange').disabled = !s.tiles.length;
       var seen = {};
       s.tiles.forEach(function (t) {
         seen[t.profileId] = true;
@@ -238,9 +276,9 @@ main { padding:20px 22px 40px; }
     post('/api/close-all').then(refresh);
   };
 
-  // Docked as a narrow column the real windows are beside it: no screenshots needed.
-  function narrow() { return window.innerWidth <= 640; }
-  function loop() { if (!document.hidden) { refresh(); if (!narrow()) Object.keys(tiles).forEach(loadShot); } }
+  // Docked (browsers inside the board) or a narrow column: the real windows are right there, no screenshots.
+  function narrow() { return window.innerWidth <= 640 || document.body.classList.contains('docked'); }
+  function loop() { if (!document.hidden) { refresh(); if (++ticks % 10 === 0) lastW = -1; reportStage(); if (!narrow()) Object.keys(tiles).forEach(loadShot); } }
   loop(); setInterval(loop, 1000);
   document.addEventListener('visibilitychange', loop);
 })();

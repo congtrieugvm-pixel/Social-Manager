@@ -85,7 +85,14 @@ export async function fillOnce(page: Page, username: string, password: string | 
   const submit = page.locator('button[data-e2e="login-button"]');
   // The form can render late on slow connections/proxies: wait for it instead of checking once.
   // Strict locator: several matches (an ambiguous form) also end up as "no_form".
-  const ready = await user.waitFor({ state: 'visible', timeout: 20000 }).then(() => true, () => false);
+  // Over a proxy shared by many windows it can take well over 20 s: wait longer, then reload the
+  // login page once before giving up (seen live: form appeared after the run had given up).
+  let ready = await user.waitFor({ state: 'visible', timeout: 30000 }).then(() => true, () => false);
+  if (!ready) {
+    check();
+    await Promise.resolve().then(() => page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 })).catch(() => {});
+    ready = await user.waitFor({ state: 'visible', timeout: 30000 }).then(() => true, () => false);
+  }
   check();
   if (!ready || await user.count() !== 1 || await pass.count() !== 1 || await submit.count() !== 1 || !(await pass.isVisible())) return { result: 'no_form' };
   // TikTok enables Log in only after React sees both values.
