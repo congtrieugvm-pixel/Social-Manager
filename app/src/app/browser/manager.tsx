@@ -28,7 +28,7 @@ const errorMessages: Record<string, string> = {
   POST_UNKNOWN: 'Chưa xác nhận kết quả. Kiểm tra tab TikTok trước khi thao tác tiếp',
   POST_MANUAL: 'Cần kiểm tra tài khoản, CAPTCHA hoặc form đăng trong cửa sổ TikTok',
   BROWSER_FAILED: 'Không mở được browser. Cập nhật chương trình Windows và thử lại',
-  PROFILE_BUSY: 'Hồ sơ đang được dùng hoặc còn khóa sau sự cố', PROXY_FAILED: 'Kiểm tra kết nối proxy trên máy Windows',
+  PROFILE_BUSY: 'Hồ sơ đang được dùng hoặc còn khóa sau sự cố', WRONG_PASSWORD: 'Sai mật khẩu — đã đóng cửa sổ. Sửa mật khẩu đã lưu rồi thử lại.', PROXY_FAILED: 'Kiểm tra kết nối proxy trên máy Windows',
   HIDE_MANUAL: 'Chưa vào được TikTok Studio đúng tài khoản (cần đăng nhập/xác minh, hoặc trang bị tải lại). Chạy lại sau khi kiểm tra cửa sổ',
   HIDE_FAILED: 'Chưa ẩn hết bài. Xem thông báo cuối rồi chạy lại; bài đã riêng tư sẽ được bỏ qua',
   CLOSED: 'Cửa sổ bị đóng trước khi xong', INTERRUPTED: 'Đã dừng giữa chừng', CONFIG_CHANGED: 'Cấu hình đã đổi; gửi lại lệnh',

@@ -1,4 +1,4 @@
-import type { Locator, Page } from 'playwright-core';
+import type { BrowserContext, Locator, Page } from 'playwright-core';
 import { base32, totp, totpRemaining } from './totp.js';
 
 export function identityStatus(actual: string | null, expected: string, challenge: boolean) {
@@ -26,8 +26,9 @@ export async function observe(page: Page, expected: string): Promise<string> {
  *   no_form     — the email login form never appeared
  *   no_password — no saved password, or autofill turned off
  *   wrong_account — the profile is signed in as someone else; left untouched
+ *   wrong_password — TikTok said the password is wrong for every saved login name (the window closes)
  */
-export interface LoginOutcome { result: 'logged_in' | 'submitted' | 'pending' | 'challenge' | 'rejected' | 'no_form' | 'no_password' | 'wrong_account'; error?: string; via?: 'email' }
+export interface LoginOutcome { result: 'logged_in' | 'submitted' | 'pending' | 'challenge' | 'rejected' | 'no_form' | 'no_password' | 'wrong_account' | 'wrong_password'; error?: string; via?: 'email'; tries?: number }
 
 /** Ask TikTok for its English UI whatever the IP's country (the automation reads English text).
  *  Pairs with the browser-wide en-US locale set when the window is launched. */
@@ -197,6 +198,110 @@ export async function fillWithFallback(page: Page, username: string, email: stri
   return { ...(await fillOnce(page, email.trim(), password, check, twofa, getMailCode)), via: 'email' };
 }
 
+/** TikTok saying the password is wrong ("Incorrect account or password", "doesn't match our records"). */
+export const WRONG_PASSWORD = /incorrect (account or )?password|password (is )?(incorrect|wrong)|wrong password|doesn['’]t match our records|sai mật khẩu|mật khẩu (không đúng|không chính xác|sai)|tài khoản hoặc mật khẩu không (đúng|chính xác)|contraseña incorrecta/i;
+/** TikTok asking to slow down. */
+const RATE_LIMITED = /too many|maximum number|try again later|quá nhiều|thử lại sau/i;
+
+export interface LoginLoopOptions {
+  /** Give up after this long (the window stays open for a manual login). */
+  totalMs?: number;
+  maxTries?: number;
+  /** Pause before try n (n ≥ 1); `limited` = TikTok asked to slow down. */
+  pause?: (n: number, limited: boolean) => number;
+}
+const defaultPause = (n: number, limited: boolean) => limited ? 60_000 + Math.random() * 60_000 : Math.min(30_000, 6_000 + n * 4_000) + Math.random() * 4_000;
+
+/** Keep logging in until TikTok lets us in: each try alternates the login name between the saved
+ *  username and the saved email, on a fresh login form, pressing Log in again. Stops when signed
+ *  in; when TikTok says the PASSWORD is wrong for every login name ('wrong_password', the caller
+ *  closes the window); with no saved password; or after the time/try limit. Paced (longer when
+ *  TikTok says "too many attempts") so the IP is not flagged. */
+export async function loginUntilDone(page: Page, username: string, email: string | null, password: string | null, check = () => {}, twofa: string | null = null, getMailCode?: MailCodeResolver, options: LoginLoopOptions = {}): Promise<LoginOutcome> {
+  if (!password) return { result: 'no_password' };
+  const names = [username.trim().replace(/^@/, '')];
+  if (email && email.trim() && email.trim().toLowerCase() !== names[0].toLowerCase()) names.push(email.trim());
+  const end = Date.now() + (options.totalMs ?? 12 * 60_000), maxTries = options.maxTries ?? 30, pause = options.pause ?? defaultPause;
+  const wrong = new Set<string>();
+  let last: LoginOutcome = { result: 'pending' }, limited = false, n = 0;
+  for (; n < maxTries && Date.now() < end; n++) {
+    check();
+    const left = names.filter(name => !wrong.has(name));
+    if (!left.length) break;
+    const name = left[n % left.length];
+    if (n > 0) {
+      await sleep(pause(n, limited)); check();
+      // A fresh form for every try (TikTok may also have let the last one in meanwhile).
+      await page.goto(LOGIN_URL, { timeout: 45000, waitUntil: 'domcontentloaded' }).catch(() => {});
+      check(); await sleep(1500);
+      if (!onLoginPage(page) && (await signedInAs(page, username, 4000)) === 'logged_in') return { result: 'logged_in', tries: n };
+    }
+    if (!onLoginPage(page)) { last = { result: 'no_form', error: 'TikTok không mở trang đăng nhập (bị chuyển sang trang khác).' }; continue; }
+    const out = await fillOnce(page, name, password, check, twofa, getMailCode).catch((e: unknown): LoginOutcome => {
+      if (e instanceof Error && e.message === 'INTERRUPTED') throw e;
+      return { result: 'no_form', error: 'Lỗi khi điền form đăng nhập' };
+    });
+    last = { ...out, ...(name !== names[0] ? { via: 'email' as const } : {}), tries: n + 1 };
+    if (out.result === 'submitted' || out.result === 'logged_in' || out.result === 'no_password') return last;
+    limited = out.result === 'rejected' && RATE_LIMITED.test(out.error ?? '');
+    if (out.result === 'rejected' && WRONG_PASSWORD.test(out.error ?? '')) wrong.add(name);
+  }
+  if (names.every(name => wrong.has(name))) return { result: 'wrong_password', error: last.error, tries: n };
+  return last;
+}
+
+// "Verification code" screens: the code box must sit next to text like this (a bare numeric input
+// elsewhere on TikTok — Studio, search — is never typed into).
+const CODE_CONTEXT = /verification code|verify|2-step|two-step|authenticator|6-digit|enter (the )?code|security code|mã xác (minh|thực)|xác minh|xác thực (2|hai) bước|nhập mã/i;
+
+/** For the whole life of a window: whenever TikTok shows a 2-step verification code box — after an
+ *  automated login or after the user clicked something themselves — type the current code from the
+ *  saved 2FA key (or the code TikTok emailed, for accounts without 2FA) and submit it. Uses the
+ *  keyboard and DOM clicks only (never the mouse, which a running job may be using). The same code
+ *  is never typed twice; a rejected one is retried with the next 30-second code. Returns stop(). */
+export function watchVerification(context: BrowserContext, twofa: string | null, getMailCode?: MailCodeResolver, paused: () => boolean = () => false, everyMs = 1500): () => void {
+  const key = twofa ? base32(twofa) : null;
+  if (!key && !getMailCode) return () => {};
+  let stopped = false, busy = false, lastValue = '', mailSince = 0;
+  const tick = async () => {
+    if (stopped || busy || paused()) return;
+    busy = true;
+    try {
+      for (const page of context.pages()) {
+        if (page.isClosed()) continue;
+        const box = await firstVisible(page.locator(CODE_INPUT));
+        if (!box) { mailSince = 0; continue; }
+        const near = await firstVisible(page.getByText(CODE_CONTEXT)) || (await box.getAttribute('autocomplete').catch(() => null)) === 'one-time-code';
+        if (!near) continue;
+        let value: string | null = null;
+        if (key) {
+          if (totpRemaining() < 4000) await sleep(totpRemaining() + 400); // a code that expires mid-typing is refused
+          value = totp(key);
+        } else if (getMailCode) {
+          if (!mailSince) mailSince = Date.now() - 120_000; // the email was sent when the box appeared
+          value = await getMailCode(mailSince).catch(() => null);
+        }
+        if (!value || value === lastValue || stopped) continue;
+        const typed = await box.inputValue().catch(() => '');
+        if (typed === value) { lastValue = value; continue; }
+        await box.focus().catch(() => {});
+        await box.press('Control+a').catch(() => {}); await box.press('Delete').catch(() => {});
+        await box.pressSequentially(value, { delay: 60 }).catch(() => {});
+        lastValue = value;
+        await sleep(800);
+        if (await box.isVisible().catch(() => false)) {
+          const next = nextButton(page);
+          if (await next.isVisible().catch(() => false) && await next.isEnabled().catch(() => false)) await next.evaluate((b: HTMLElement) => b.click()).catch(() => {});
+          else await box.press('Enter').catch(() => {});
+        }
+      }
+    } catch { /* page navigating / closed */ }
+    finally { busy = false; }
+  };
+  const timer = setInterval(() => { void tick(); }, everyMs);
+  return () => { stopped = true; clearInterval(timer); };
+}
+
 /** The @handle TikTok shows as signed in (nav profile link), or null if none within `ms`. */
 export async function signedInHandle(page: Page, ms: number): Promise<string | null> {
   const end = Date.now() + ms;
@@ -251,8 +356,9 @@ export async function navigateAccount(page: Page, hasSession: boolean, username:
     await settle(page);
   }
   if (!onLoginPage(page)) return { result: 'no_form', error: 'TikTok không mở trang đăng nhập (bị chuyển sang trang khác). IP proxy có thể đang bị TikTok giới hạn đăng nhập — đợi một lúc rồi thử lại.' };
-  return fillWithFallback(page, username, email, password, check, twofa, getMailCode).catch((e: unknown) => {
-    if (e instanceof Error && e.message === 'INTERRUPTED') throw e;
-    return { result: 'no_form' as const, error: 'Lỗi khi điền form đăng nhập' };
-  });
+  // Keep trying (username and email in turn) until TikTok lets us in; a wrong password stops it.
+  return loginUntilDone(page, username, email, password, check, twofa, getMailCode, loginOptions);
 }
+/** Tests shorten the pauses. */
+let loginOptions: LoginLoopOptions = {};
+export function setLoginOptions(o: LoginLoopOptions) { loginOptions = o; }

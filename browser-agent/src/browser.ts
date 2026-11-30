@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isIP } from 'node:net';
 import { root, siteKey, saveJson } from './storage.js';
-import { navigateAccount, observe, signedInHandle, type LoginOutcome } from './login.js';
+import { navigateAccount, observe, signedInHandle, watchVerification, type LoginOutcome } from './login.js';
 import { personaFor, type Persona } from './human.js';
 import { ensureMailAccess, pollTikTokCode } from './maillogin.js';
 import { MAIL_CLIENT_ID } from './mailauth.js';
@@ -101,17 +101,26 @@ export async function openSession(origin: string, job: Job, operation: Operation
     // No-2FA accounts: resolver that reads TikTok's emailed code from the Hotmail mailbox,
     // capturing a mailbox OAuth token the first time so later logins read online.
     const captured: { mail?: MailCapture } = {};
-    const getMailCode = job.autofill && !job.twofa && job.email
+    // Held (in memory only) for as long as the window is open: the 2-step code is typed whenever
+    // TikTok shows its box, also later and also when the user triggered it (watchVerification).
+    const mailAccount = job.autofill && !job.twofa && job.email
+      ? { email: job.email, mailPassword: job.mailPassword ?? null, recoveryEmail: job.recoveryEmail ?? null, refreshToken: job.mailRefreshToken ?? null, clientId: job.mailClientId ?? null }
+      : null;
+    const twofaKey = job.autofill ? job.twofa ?? null : null;
+    const mailCode = (stillRunning: () => void) => mailAccount
       ? (async (since: number) => {
-          const account = { email: job.email!, mailPassword: job.mailPassword ?? null, recoveryEmail: job.recoveryEmail ?? null, refreshToken: job.mailRefreshToken ?? null, clientId: job.mailClientId ?? null };
-          const access = await ensureMailAccess(context!, account, () => operation.check());
-          if (access.tokens?.refreshToken) captured.mail = { refreshToken: access.tokens.refreshToken, clientId: job.mailClientId ?? MAIL_CLIENT_ID };
-          return pollTikTokCode(account.email, access.accessToken, since, () => operation.check());
+          const access = await ensureMailAccess(context!, mailAccount, stillRunning);
+          if (access.tokens?.refreshToken) { captured.mail = { refreshToken: access.tokens.refreshToken, clientId: mailAccount.clientId ?? MAIL_CLIENT_ID }; mailAccount.refreshToken = access.tokens.refreshToken; }
+          return pollTikTokCode(mailAccount.email, access.accessToken, since, stillRunning);
         })
       : undefined;
+    const getMailCode = mailCode(() => operation.check());
     const login = await navigateAccount(page, hasSession, job.username!, job.password ?? null, !!job.autofill, () => operation.check(), job.twofa ?? null, getMailCode, job.email ?? null);
     operation.check();
     if (closed) throw new Error('INTERRUPTED');
+    // TikTok says the saved password is wrong (for the username and the email): this window can't
+    // sign in by itself — close it and say so (no point retrying with the same password).
+    if (login.result === 'wrong_password') throw new Error('WRONG_PASSWORD');
     // We just signed in with THIS account's own credentials. If TikTok shows a different @handle
     // than the one saved (stale handle; the login went through the email), the saved one is wrong:
     // adopt the real handle so the identity checks pass, and report it so the web updates it.
@@ -133,8 +142,10 @@ export async function openSession(origin: string, job: Job, operation: Operation
       if (status === 'logged_in') verified = true;
       return status === 'unverified' && verified && onStudio(current.url()) ? 'logged_in' : status;
     };
+    const stopWatch = watchVerification(activeContext, twofaKey, mailCode(() => { if (closed) throw new Error('INTERRUPTED'); }));
+    activeContext.on('close', stopWatch);
     return { context: activeContext, job, persona, login, mailCapture: captured.mail, handle, inspect,
-      close: async () => { await activeContext.close(); await unlink(lock).catch(() => {}); } };
+      close: async () => { stopWatch(); await activeContext.close(); await unlink(lock).catch(() => {}); } };
   } catch (e) {
     job.password = null; job.twofa = null; job.mailPassword = null; job.mailRefreshToken = null;
     // Retain marker if shutdown fails: reopening may corrupt an active profile.

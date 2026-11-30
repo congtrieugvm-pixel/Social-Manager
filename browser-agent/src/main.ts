@@ -19,7 +19,7 @@ import { startManager, openManagerWindow, ensureShortcut, readArrange, ensureBoa
 import { Glue, GLUE_SOURCE } from './glue.js';
 import { ensureAutostart, disableAutostart, EXIT_NO_RESTART } from './autostart.js';
 
-const VERSION = '1.0.25';
+const VERSION = '1.0.26';
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function api<T>(s: Pick<Settings, 'origin'> & Partial<Settings>, route: string, body: unknown): Promise<T> {
   const payload = JSON.stringify(body).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
@@ -187,7 +187,7 @@ async function run() {
     // waited for (a post queued right behind it then works in that same window); anything else
     // already running on the profile is PROFILE_BUSY.
     if (job.profileId) {
-      const until = Date.now() + 180_000;
+      const until = Date.now() + 15 * 60_000; // the login may keep retrying for several minutes
       while ([...running.values()].some(r => r.profileId === job.profileId && r.kind === 'open') && Date.now() < until && !stopped) await sleep(1000);
       if ([...running.values()].some(r => r.profileId === job.profileId)) {
         reports.set(job.id, { jobId: job.id, profileId: job.profileId, status: 'error', done: true, error: 'PROFILE_BUSY' });
@@ -268,7 +268,7 @@ async function run() {
         if (stopped || Date.now() - lastLease > 90000 || !allowed.has(job.profileId!)) await close(job.profileId!);
       }
     } catch (e) {
-      const error = e instanceof Error && ['PROFILE_BUSY', 'INTERRUPTED', 'FOLDER_EMPTY', 'FOLDER_INVALID', 'POST_UNKNOWN', 'POST_MANUAL', 'POST_SCHEDULE_MANUAL', 'UPLOAD_FAILED', 'HIDE_MANUAL', 'HIDE_FAILED', 'FEED_MANUAL', 'FEED_FAILED'].includes(e.message) ? e.message : job.proxy ? 'PROXY_FAILED' : 'BROWSER_FAILED';
+      const error = e instanceof Error && ['PROFILE_BUSY', 'INTERRUPTED', 'WRONG_PASSWORD', 'FOLDER_EMPTY', 'FOLDER_INVALID', 'POST_UNKNOWN', 'POST_MANUAL', 'POST_SCHEDULE_MANUAL', 'UPLOAD_FAILED', 'HIDE_MANUAL', 'HIDE_FAILED', 'FEED_MANUAL', 'FEED_FAILED'].includes(e.message) ? e.message : job.proxy ? 'PROXY_FAILED' : 'BROWSER_FAILED';
       // A window this job opened keeps reporting its status under job.id; give the outcome its own key.
       reports.set(sessions.get(job.profileId!)?.job.id === job.id ? `${job.id}:done` : job.id, { jobId: job.id, profileId: job.profileId, status: 'error', done: true, error });
     } finally { job.password = null; job.twofa = null; running.delete(job.id); }

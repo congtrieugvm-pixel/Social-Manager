@@ -34,7 +34,7 @@ const ERROR_TEXT: Record<string, string> = {
   HIDE_MANUAL: "Chưa vào được TikTok Studio đúng tài khoản — kiểm tra cửa sổ rồi chạy lại",
   HIDE_FAILED: "Chưa ẩn hết bài — chạy lại, bài đã riêng tư sẽ được bỏ qua",
   CLOSED: "Cửa sổ bị đóng trước khi xong", INTERRUPTED: "Đã dừng giữa chừng", CONFIG_CHANGED: "Cấu hình đổi — gửi lại lệnh",
-  PROFILE_BUSY: "Hồ sơ đang bận hoặc còn khóa", PROXY_FAILED: "Proxy lỗi trên máy Windows", BROWSER_FAILED: "Không mở được trình duyệt",
+  PROFILE_BUSY: "Hồ sơ đang bận hoặc còn khóa", WRONG_PASSWORD: "Sai mật khẩu (TikTok báo cho cả username lẫn email) — đã đóng cửa sổ. Sửa mật khẩu đã lưu rồi thử lại.", PROXY_FAILED: "Proxy lỗi trên máy Windows", BROWSER_FAILED: "Không mở được trình duyệt",
   POST_MANUAL: "Chưa đăng nhập được hoặc không vào được trang đăng bài — mở trình duyệt kiểm tra rồi đăng lại",
   POST_UNKNOWN: "Đã bấm Đăng nhưng chưa thấy TikTok xác nhận — kiểm tra trang cá nhân trước khi đăng lại",
   POST_SCHEDULE_MANUAL: "Không đặt được giờ lên lịch — đã dừng để không đăng sai giờ",
