@@ -220,7 +220,7 @@ export async function waitForUpload(page: Page, button: { isEnabled: () => Promi
 }
 
 /** A screenshot + what was being done when a post failed (the 30 newest are kept). */
-async function saveDebug(page: Page, job: Job, step: string, error: unknown) {
+export async function saveDebug(page: Page, job: Job, step: string, error: unknown) {
   const dir = join(root, 'posting', 'debug');
   await mkdir(dir, { recursive: true });
   const name = `${new Date().toISOString().replace(/[:.]/g, '-')}-${job.accountId}`;

@@ -8,10 +8,10 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { settings, saveSettings, validateOrigin, root, siteKey, saveJson, type Settings } from './storage.js';
-import { openSession, checkProxy, type Job, type Report, type Session } from './browser.js';
+import { openSession, checkProxy, mainPage, type Job, type Report, type Session } from './browser.js';
 import { Operation } from './operation.js';
 import { readPassword } from './password.js';
-import { postVideo, type PostProgress } from './posting.js';
+import { postVideo, saveDebug, type PostProgress } from './posting.js';
 import { opensOwnWindow } from './jobs.js';
 import { hidePosts, waitForLogin, type HideProgress } from './hide.js';
 import { browseFeed, type FeedProgress } from './feed.js';
@@ -215,7 +215,13 @@ async function run() {
         await task.own(() => active.close());
         progress({ step: 'login' });
         try { await waitForLogin(active, task, () => {}); }
-        catch (e) { throw e instanceof Error && e.message === 'HIDE_MANUAL' ? new Error('POST_MANUAL') : e; }
+        catch (e) {
+          // Stuck signing in (CAPTCHA, verification, wrong password…): keep what the window showed and
+          // how the login went, for diagnosis (posting\debug), then report it.
+          const shown = await mainPage(active.context).catch(() => null);
+          if (shown) await saveDebug(shown, job, 'login', new Error((e instanceof Error ? e.message : String(e)) + ' · login: ' + JSON.stringify(active.login ?? null))).catch(() => {});
+          throw e instanceof Error && e.message === 'HIDE_MANUAL' ? new Error('POST_MANUAL') : e;
+        }
         for (const when of times) {
           video++;
           try { await postVideo(s.origin, active, { ...job, scheduleAt: when ?? undefined }, task, progress); posted++; }
