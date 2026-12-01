@@ -133,7 +133,7 @@ export async function dashboard(owner: number, search: string, selected: number[
   const accountRows = await db.select({ id: accounts.id, username: accounts.username, groupId: accounts.groupId, mode: accounts.browserProxyMode, proxyId: accounts.browserProxyId }).from(accounts)
     .where(and(eq(accounts.ownerUserId, owner), selected.length ? inArray(accounts.id, selected) : search ? like(accounts.username, `%${search.slice(0, 80)}%`) : undefined)).orderBy(asc(accounts.username)).limit(100);
   const [ps, ds, gs, fs, js, cs] = await Promise.all([
-    db.select({ id: proxies.id, name: proxies.name, server: proxies.server, enabled: proxies.enabled, revision: proxies.revision, hasUsername: sql<boolean>`(${proxies.encUsername} IS NOT NULL)`, hasPassword: sql<boolean>`(${proxies.encPassword} IS NOT NULL)` }).from(proxies).where(eq(proxies.ownerUserId, owner)),
+    db.select({ id: proxies.id, name: proxies.name, server: proxies.server, enabled: proxies.enabled, revision: proxies.revision, groupName: proxies.groupName, hasUsername: sql<boolean>`(${proxies.encUsername} IS NOT NULL)`, hasPassword: sql<boolean>`(${proxies.encPassword} IS NOT NULL)` }).from(proxies).where(eq(proxies.ownerUserId, owner)),
     db.select({ id: devices.id, name: devices.name, version: devices.version, lastSeenAt: devices.lastSeenAt, revoked: devices.revoked, maxWindows: devices.maxWindows }).from(devices).where(eq(devices.ownerUserId, owner)),
     db.select({ id: groups.id, name: groups.name, proxyId: groups.browserProxyId }).from(groups).where(eq(groups.ownerUserId, owner)),
     db.select().from(profiles).where(eq(profiles.ownerUserId, owner)),
@@ -159,7 +159,7 @@ export async function browserState(owner: number) {
       .where(and(eq(jobs.ownerUserId, owner), gt(jobs.createdAt, now() - 86400), inArray(jobs.kind, ['open', 'close', 'hide', 'feed'])))
       .orderBy(desc(jobs.createdAt)).limit(300),
   ]);
-  const ps = await db.select({ id: proxies.id, name: proxies.name, enabled: proxies.enabled }).from(proxies).where(eq(proxies.ownerUserId, owner)).orderBy(asc(proxies.name));
+  const ps = await db.select({ id: proxies.id, name: proxies.name, enabled: proxies.enabled, groupName: proxies.groupName }).from(proxies).where(eq(proxies.ownerUserId, owner)).orderBy(asc(proxies.name));
   return { now: now(), owner, devices: ds, profiles: fs, jobs: js, proxies: ps };
 }
 
@@ -245,7 +245,12 @@ export async function savePosting(owner: number, b: Record<string, unknown>) {
   }
   return { ok: true };
 }
+/** Proxy group name ("nhóm proxy"): trimmed, ≤ 60 characters; empty = no group. */
+const groupNameOf = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim().replace(/\s+/g, ' ').slice(0, 60) : null;
 export async function saveProxy(owner: number, b: Record<string, unknown>) {
+  // Several proxies pasted at once (one per line) → added together, named "<name> 1", "<name> 2"…
+  const lines = typeof b.server === 'string' ? b.server.split(/\r?\n/).map(l => l.trim()).filter(Boolean) : [];
+  if (!b.id && lines.length > 1) return importProxies(owner, lines, str(b.name, 70), groupNameOf(b.groupName), b.enabled !== false);
   const previous = b.id ? await proxyFor(owner, id(b.id)) : null;
   for (const field of ['username', 'password']) if (b[field] !== undefined && (typeof b[field] !== 'string' || (b[field] as string).length > 1024)) fail('Thông tin xác thực proxy không hợp lệ');
   // The "Proxy" field may carry credentials inline (host:port@user@pass, user:pass@host:port, …).
@@ -257,11 +262,72 @@ export async function saveProxy(owner: number, b: Record<string, unknown>) {
   const values = { ownerUserId: owner, name: str(b.name), server: normalizeServer(parsed.server), enabled: b.enabled === false ? 0 : 1,
     encUsername: b.clearUsername ? null : username ? await encrypt(username) : previous?.encUsername ?? null,
     encPassword: b.clearPassword ? null : password ? await encrypt(password) : previous?.encPassword ?? null,
-    revision: (previous?.revision ?? 0) + 1 };
+    revision: (previous?.revision ?? 0) + 1, groupName: groupNameOf(b.groupName) };
   if (values.server.startsWith('socks5:') && (values.encUsername || values.encPassword)) fail('SOCKS5 có xác thực chưa được hỗ trợ; dùng HTTP/HTTPS hoặc SOCKS5 không xác thực.');
   if (previous) await db.update(proxies).set(values).where(and(eq(proxies.id, previous.id), eq(proxies.ownerUserId, owner)));
   else await db.insert(proxies).values(values);
   return { ok: true };
+}
+/** Add many proxies (one per line, any format parseProxyInput accepts) into one group. A bad line
+ *  is reported by its number and nothing is saved. */
+async function importProxies(owner: number, lines: string[], name: string, groupName: string | null, enabled: boolean) {
+  if (lines.length > 200) fail('Tối đa 200 proxy mỗi lần');
+  const rows: Array<typeof proxies.$inferInsert> = [];
+  for (const [i, line] of lines.entries()) {
+    try {
+      const parsed = parseProxyInput(line);
+      const server = normalizeServer(parsed.server);
+      if (parsed.username.length > 1024 || parsed.password.length > 1024) fail('Thông tin xác thực proxy không hợp lệ');
+      if (server.startsWith('socks5:') && (parsed.username || parsed.password)) fail('SOCKS5 có xác thực chưa được hỗ trợ');
+      rows.push({ ownerUserId: owner, name: `${name} ${i + 1}`.slice(0, 80), server, enabled: enabled ? 1 : 0, revision: 1, groupName,
+        encUsername: parsed.username ? await encrypt(parsed.username) : null, encPassword: parsed.password ? await encrypt(parsed.password) : null });
+    } catch (e) { fail(`Dòng ${i + 1}: ${e instanceof AuthError ? e.message : 'proxy không hợp lệ'}`); }
+  }
+  // 9 bound values per row; D1 allows 100 per statement.
+  for (let i = 0; i < rows.length; i += 10) await db.insert(proxies).values(rows.slice(i, i + 10));
+  return { ok: true, added: rows.length };
+}
+/** "Chia đều": give each selected account its own proxy from the group, as evenly as possible —
+ *  every account goes to the group's proxy that has the fewest accounts at that moment (counting
+ *  the accounts already on it), so the group stays balanced even across several runs. Disabled
+ *  proxies are skipped. Applies from the next time a window opens. */
+export async function distributeProxies(owner: number, b: Record<string, unknown>) {
+  const groupName = groupNameOf(b.groupName) ?? fail('Chọn nhóm proxy');
+  if (!Array.isArray(b.ids) || !b.ids.length || b.ids.length > 500) fail('Chọn từ 1 đến 500 tài khoản');
+  const targets = [...new Set(b.ids.map(id))];
+  const pool = await db.select({ id: proxies.id, name: proxies.name }).from(proxies)
+    .where(and(eq(proxies.ownerUserId, owner), eq(proxies.groupName, groupName), eq(proxies.enabled, 1))).orderBy(asc(proxies.name), asc(proxies.id));
+  if (!pool.length) fail('Nhóm proxy này chưa có proxy nào đang bật', 409);
+  // The selected accounts (owned by this user), in a stable order.
+  const mine: Array<{ id: number; username: string }> = [];
+  for (let i = 0; i < targets.length; i += 90) mine.push(...await db.select({ id: accounts.id, username: accounts.username }).from(accounts)
+    .where(and(eq(accounts.ownerUserId, owner), inArray(accounts.id, targets.slice(i, i + 90)))));
+  if (!mine.length) fail('Không tìm thấy tài khoản', 404);
+  mine.sort((a, c) => a.username.localeCompare(c.username));
+  // How many OTHER accounts already use each proxy of the pool (their own proxy).
+  const load = new Map(pool.map(p => [p.id, 0]));
+  const used = await db.select({ proxyId: accounts.browserProxyId, n: sql<number>`count(*)` }).from(accounts)
+    .where(and(eq(accounts.ownerUserId, owner), eq(accounts.browserProxyMode, 'custom'), inArray(accounts.browserProxyId, pool.map(p => p.id))))
+    .groupBy(accounts.browserProxyId);
+  for (const u of used) if (u.proxyId !== null && load.has(u.proxyId)) load.set(u.proxyId, Number(u.n));
+  // Selected accounts that are already on a pool proxy don't count against it (they get re-dealt).
+  for (let i = 0; i < mine.length; i += 90) {
+    const current = await db.select({ proxyId: accounts.browserProxyId }).from(accounts)
+      .where(and(eq(accounts.ownerUserId, owner), eq(accounts.browserProxyMode, 'custom'), inArray(accounts.id, mine.slice(i, i + 90).map(a => a.id))));
+    for (const c of current) if (c.proxyId !== null && load.has(c.proxyId)) load.set(c.proxyId, Math.max(0, load.get(c.proxyId)! - 1));
+  }
+  const order = new Map(pool.map((p, i) => [p.id, i]));
+  const byProxy = new Map<number, number[]>();
+  for (const a of mine) {
+    const pick = pool.map(p => p.id).sort((x, y) => load.get(x)! - load.get(y)! || order.get(x)! - order.get(y)!)[0];
+    load.set(pick, load.get(pick)! + 1);
+    byProxy.set(pick, [...(byProxy.get(pick) ?? []), a.id]);
+  }
+  for (const [proxyId, list] of byProxy)
+    for (let i = 0; i < list.length; i += 90)
+      await db.update(accounts).set({ browserProxyMode: 'custom', browserProxyId: proxyId }).where(and(eq(accounts.ownerUserId, owner), inArray(accounts.id, list.slice(i, i + 90))));
+  return { ok: true, assigned: mine.length, proxies: pool.length,
+    split: pool.map(p => ({ id: p.id, name: p.name, accounts: byProxy.get(p.id)?.length ?? 0 })) };
 }
 export async function deleteProxy(owner: number, proxyId: number) {
   await proxyFor(owner, proxyId);

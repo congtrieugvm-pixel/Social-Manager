@@ -8,6 +8,8 @@ export const browserProxies = sqliteTable("browser_proxies", {
   id: integer("id").primaryKey({ autoIncrement: true }), ownerUserId: integer("owner_user_id").notNull(),
   name: text("name").notNull(), server: text("server").notNull(), encUsername: text("enc_username"), encPassword: text("enc_password"),
   enabled: integer("enabled").notNull().default(1), revision: integer("revision").notNull().default(1),
+  /** Proxy group ("nhóm proxy"): proxies with the same name here are split evenly across accounts. */
+  groupName: text("group_name"),
 });
 export const browserDevices = sqliteTable("browser_devices", {
   id: text("id").primaryKey(), ownerUserId: integer("owner_user_id").notNull(), name: text("name").notNull(),

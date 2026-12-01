@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Clapperboard, EyeOff, Globe, Loader2, Monitor, Play, Send, Square } from "lucide-react";
+import { Clapperboard, EyeOff, Globe, Loader2, Monitor, Play, Send, Shuffle, Square } from "lucide-react";
 import { postJson, safeJson } from "@/lib/req-body";
 import { confirmDialog, notify } from "./notify";
 import { PostDialog } from "./post-dialog";
@@ -17,7 +17,7 @@ interface Device { id: string; name: string; version: string; lastSeenAt: number
 /** loggedInAt: when this profile last signed in to TikTok (null = no saved login). */
 interface Profile { accountId: number; deviceId: string; status: string; updatedAt: number; loggedInAt?: number | null }
 interface Job { id: string; kind: string; accountId: number | null; state: string; error: string | null; result: string | null; createdAt: number }
-interface Proxy { id: number; name: string; enabled: number }
+interface Proxy { id: number; name: string; enabled: number; groupName?: string | null }
 interface State { now: number; owner: number; devices: Device[]; profiles: Profile[]; jobs: Job[]; proxies?: Proxy[] }
 interface HideResult { changed: number; skipped: number; message: string; status: string | null }
 
@@ -270,6 +270,31 @@ export function BrowserBulkActions({ browser, ids }: { browser: TikTokBrowser; i
   const { state, online, device, deviceId, setDeviceId, run, sending, closeWhenDone, setCloseWhenDone } = browser;
   const [feedMin, setFeedMin] = useState(5);
   const [posting, setPosting] = useState(false);
+  const [spreading, setSpreading] = useState(false);
+  // Proxy groups ("nhóm proxy") with how many of their proxies are on.
+  const proxyGroups = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const p of state?.proxies ?? []) if (p.groupName && p.enabled) count.set(p.groupName, (count.get(p.groupName) ?? 0) + 1);
+    return [...count.entries()].sort(([a], [b]) => a.localeCompare(b, "vi"));
+  }, [state]);
+  /** "Chia proxy": each selected account gets its own proxy from the group, evenly. */
+  const spread = async (groupName: string) => {
+    if (!groupName || !ids.length) return;
+    const n = proxyGroups.find(([g]) => g === groupName)?.[1] ?? 0;
+    const ok = await confirmDialog({
+      title: "Chia đều proxy",
+      message: `Chia ${n} proxy của nhóm “${groupName}” cho ${ids.length} tài khoản đã chọn: mỗi tài khoản một proxy riêng, proxy đang có ít tài khoản nhất được chia trước. Áp dụng từ lần mở trình duyệt tới.`,
+      confirmLabel: "Chia đều",
+    });
+    if (!ok) return;
+    setSpreading(true);
+    try {
+      const res = await postJson("/api/browser/proxies/distribute", { groupName, ids });
+      const data = await safeJson<{ assigned: number; proxies: number; split: { name: string; accounts: number }[] }>(res);
+      if (!res.ok || data.error) { notify.error(data.error || "Không chia được proxy"); return; }
+      notify.success(`Đã chia ${data.assigned} tài khoản cho ${data.proxies} proxy (${data.split.filter((s) => s.accounts).map((s) => `${s.name}: ${s.accounts}`).join(", ")}).`);
+    } finally { setSpreading(false); }
+  };
   const noMachine = !!state && !online.length;
   const reason = !state ? "Đang tải trạng thái máy Windows…" : noMachine ? "Chưa có máy Windows online" : !device ? "Chọn máy Windows" : "";
   const busy = (k: Kind) => sending === k;
@@ -316,6 +341,13 @@ export function BrowserBulkActions({ browser, ids }: { browser: TikTokBrowser; i
           onChange={(e) => setFeedMin(Math.min(60, Math.max(1, Number(e.target.value) || 5)))} style={{ width: 52 }} className="input" />
         <span className="tb-feed-unit">phút</span>
       </span>
+      <label className="tb-device tb-spread" title={proxyGroups.length ? "Chia đều proxy của một nhóm proxy cho các tài khoản đã chọn" : "Chưa có nhóm proxy — thêm ở Quản lý trình duyệt › Proxy (ô Nhóm proxy)"}>
+        {spreading ? <Loader2 size={14} className="spin" aria-hidden="true" /> : <Shuffle size={14} aria-hidden="true" />}
+        <select aria-label="Chia đều nhóm proxy cho tài khoản đã chọn" value="" disabled={spreading || !proxyGroups.length} onChange={(e) => void spread(e.target.value)}>
+          <option value="">Chia proxy…</option>
+          {proxyGroups.map(([g, n]) => <option key={g} value={g}>{g} ({n} proxy)</option>)}
+        </select>
+      </label>
       <button className="btn btn-quiet" disabled={!!reason || !!sending} title={reason || "Đóng cửa sổ (dừng ẩn bài nếu đang chạy)"} onClick={() => void run("close", ids)}>
         {busy("close") ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <Square size={14} aria-hidden="true" />}Đóng
       </button>

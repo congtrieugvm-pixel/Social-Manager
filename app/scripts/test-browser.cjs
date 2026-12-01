@@ -414,6 +414,40 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     await s.queue(1, { deviceId: device.id, kind: 'hide', ids: [42], closeWhenDone: true });
     assert.deepEqual(JSON.parse(row('browser_jobs').find(j => j.kind === 'hide' && j.account_id === 42).payload), { closeWhenDone: true });
   });
+  await test('proxy groups: paste many at once, split evenly across the selected accounts', async () => {
+    sqlite.exec("INSERT INTO accounts(id,owner_user_id,username,enc_password) VALUES (50,1,'px1',NULL),(51,1,'px2',NULL),(52,1,'px3',NULL),(53,1,'px4',NULL),(54,1,'px5',NULL),(55,2,'pxother',NULL)");
+    const added = await s.saveProxy(1, { name: 'MX', groupName: '  Mexico ', server: '1.1.1.1:8000@u@p\n2.2.2.2:8000\n\n3.3.3.3:8000@u@p' });
+    assert.equal(added.added, 3);
+    const mx = row('browser_proxies').filter(p => p.group_name === 'Mexico');
+    assert.deepEqual(mx.map(p => p.name).sort(), ['MX 1', 'MX 2', 'MX 3']);
+    assert.ok(mx.find(p => p.name === 'MX 1').enc_password && !mx.find(p => p.name === 'MX 2').enc_password, 'credentials per line');
+    await assert.rejects(s.saveProxy(1, { name: 'X', groupName: 'Bad', server: '4.4.4.4:80\nnot a proxy' }), e => /Dòng 2/.test(e.message));
+    assert.equal(row('browser_proxies').filter(p => p.group_name === 'Bad').length, 0, 'a bad line saves nothing');
+    // 5 accounts over 3 proxies → 2 / 2 / 1, each account its own proxy.
+    const accountsOn = () => { const m = {}; for (const a of row('accounts').filter(a => a.id >= 50 && a.id <= 54)) { assert.equal(a.browser_proxy_mode, 'custom'); m[a.browser_proxy_id] = (m[a.browser_proxy_id] ?? 0) + 1; } return Object.values(m).sort(); };
+    const first = await s.distributeProxies(1, { groupName: 'Mexico', ids: [50, 51, 52, 53, 54, 55] });
+    assert.equal(first.assigned, 5, "another owner's account is never touched");
+    assert.deepEqual(accountsOn(), [1, 2, 2]);
+    assert.equal(row('accounts').find(a => a.id === 55).browser_proxy_mode, 'inherit');
+    // Re-dealing the same accounts stays balanced (their old proxies don't count against them).
+    await s.distributeProxies(1, { groupName: 'Mexico', ids: [50, 51, 52, 53, 54] });
+    assert.deepEqual(accountsOn(), [1, 2, 2]);
+    // Accounts already on the group count: 1 more account goes to the proxy with only 1.
+    sqlite.exec("INSERT INTO accounts(id,owner_user_id,username,enc_password) VALUES (56,1,'px6',NULL)");
+    const light = Object.entries(accountsOnById()).find(([, n]) => n === 1)[0];
+    function accountsOnById() { const m = {}; for (const a of row('accounts').filter(a => a.id >= 50 && a.id <= 54)) m[a.browser_proxy_id] = (m[a.browser_proxy_id] ?? 0) + 1; return m; }
+    await s.distributeProxies(1, { groupName: 'Mexico', ids: [56] });
+    assert.equal(String(row('accounts').find(a => a.id === 56).browser_proxy_id), light);
+    // Disabled proxies are skipped; an empty / foreign group is refused.
+    sqlite.exec(`UPDATE browser_proxies SET enabled=0 WHERE name IN ('MX 1','MX 2')`);
+    await s.distributeProxies(1, { groupName: 'Mexico', ids: [50, 51] });
+    const mx3 = row('browser_proxies').find(p => p.name === 'MX 3').id;
+    assert.deepEqual([50, 51].map(id => row('accounts').find(a => a.id === id).browser_proxy_id), [mx3, mx3]);
+    await assert.rejects(s.distributeProxies(2, { groupName: 'Mexico', ids: [55] }), e => e.status === 409);
+    await assert.rejects(s.distributeProxies(1, { groupName: '', ids: [50] }), e => e.status === 400);
+    // The accounts tab sees the groups.
+    assert.ok((await s.browserState(1)).proxies.some(p => p.groupName === 'Mexico'));
+  });
   console.log(`${passed} browser integration scenarios passed (isolated in-memory SQLite).`);
   sqlite.close();
 })().catch(e => { console.error(e); process.exitCode = 1; });
