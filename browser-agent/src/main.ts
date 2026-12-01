@@ -15,11 +15,11 @@ import { postVideo, saveDebug, type PostProgress } from './posting.js';
 import { opensOwnWindow } from './jobs.js';
 import { hidePosts, waitForLogin, type HideProgress } from './hide.js';
 import { browseFeed, type FeedProgress } from './feed.js';
-import { startManager, openManagerWindow, ensureShortcut, readArrange, ensureBoard, type Tile } from './manager.js';
+import { startManager, openManagerWindow, ensureShortcut, readArrange, ensureBoard, type Tile, type TilePost, type LastResult } from './manager.js';
 import { Glue, GLUE_SOURCE } from './glue.js';
 import { ensureAutostart, disableAutostart, EXIT_NO_RESTART } from './autostart.js';
 
-const VERSION = '1.0.28';
+const VERSION = '1.0.29';
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function api<T>(s: Pick<Settings, 'origin'> & Partial<Settings>, route: string, body: unknown): Promise<T> {
   const payload = JSON.stringify(body).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
@@ -120,7 +120,11 @@ async function run() {
   let stopped = false, lastLease = 0, lastStart = 0, backoff = 3000;
   // Several jobs run at once (one per account); the website sets how many windows this machine may keep open.
   let maxWindows = 3, opening = 0;
-  const running = new Map<string, { operation: Operation; profileId?: string; kind: string; startedAt: number; hide?: HideProgress }>();
+  const running = new Map<string, { operation: Operation; profileId?: string; kind: string; startedAt: number; hide?: HideProgress; post?: TilePost; feed?: FeedProgress }>();
+  // The last post / hide / feed outcome in each window, for the Browser Manager tile ("Đã đăng 3/3",
+  // or the error and how many got posted). Kept while the window is open.
+  const lastResult = new Map<string, LastResult>();
+  const finish = (job: Job, r: Omit<LastResult, 'kind' | 'at'>) => { if (job.profileId && ['post', 'hide', 'feed'].includes(job.kind)) lastResult.set(job.profileId, { kind: job.kind, at: Date.now(), ...r }); };
   // Claimed jobs from the moment of the claim until execute() ends (running covers only part of it).
   const inFlight = new Map<string, Job>();
   // For the Browser Manager tiles: last window status and when each window opened.
@@ -131,19 +135,21 @@ async function run() {
   let allowed = new Set<string>();
   const stopFile = join(root, 'stop'); await unlink(stopFile).catch(() => {});
   await writeFile(join(root, 'running.pid'), String(process.pid));
-  // "Tự sắp xếp" (Browser Manager): the browsers live INSIDE the board. The glue helper (src/glue.ts)
-  // keeps every window in its cell of the board's stage, follows the board, hides with it and keeps
-  // them off the taskbar. When a window opens or a job starts in one, the board is opened if needed
-  // and brought up with its browsers ("show"); a window closing only re-tiles.
+  // "Gom vào bảng" (Browser Manager): the browsers live INSIDE the board. The glue helper (src/glue.ts)
+  // catches each browser window the moment it appears and puts it in the board (never over the app
+  // the user works in), keeps every window in its cell, follows the board, minimizes with it and
+  // keeps them off the taskbar. Before a window opens, the board is opened if needed — quietly,
+  // minimized on the taskbar — and nothing is brought to the front by itself (only "Xếp lại").
   const glueFile = join(root, 'glue.cs');
   await writeFile(glueFile, GLUE_SOURCE);
   const glue = new Glue(glueFile);
   let stageSide = 0; // the board's list column, in screen pixels (reported by the board page)
-  const pushGlue = async (raise = false) => {
+  let boardCheckedAt = 0;
+  const pushGlue = async (show = false, raise = false) => {
     const cfg = await readArrange();
     const ids = [...sessions.keys()].sort((a, b) => (openedAt.get(a) ?? 0) - (openedAt.get(b) ?? 0));
-    if (raise && cfg.auto && ids.length && manager?.url) await ensureBoard(manager.url);
-    glue.update({ ids, cols: cfg.cols, side: stageSide, on: cfg.auto, raise });
+    if (show && cfg.auto && manager?.url && Date.now() - boardCheckedAt > 15000) { await ensureBoard(manager.url, true); boardCheckedAt = Date.now(); }
+    glue.update({ ids, cols: cfg.cols, side: stageSide, on: cfg.auto, raise, warm: show });
     return ids.length;
   };
   let arrangeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -155,7 +161,7 @@ async function run() {
   };
   async function close(id: string) {
     const session = sessions.get(id); if (!session) return;
-    try { await session.close(); sessions.delete(id); scheduleArrange(); for (const k of [id, `${id}:handle`, `${id}:login`]) mailReported.delete(k); reports.set(session.job.id, { jobId: session.job.id, profileId: id, status: 'closed' }); }
+    try { await session.close(); sessions.delete(id); lastResult.delete(id); scheduleArrange(); for (const k of [id, `${id}:handle`, `${id}:login`]) mailReported.delete(k); reports.set(session.job.id, { jobId: session.job.id, profileId: id, status: 'closed' }); }
     catch { console.error('PROFILE_BUSY: Khong dong duoc cua so; ho so van bi khoa.'); }
   }
   const cancelProfile = async (id: string) => { for (const r of running.values()) if (r.profileId === id) await r.operation.cancel().catch(() => {}); };
@@ -177,6 +183,8 @@ async function run() {
     opening++;
     try {
       await startGate(); task.check();
+      // The board is there and the glue is watching BEFORE the window appears: it goes straight in.
+      await pushGlue(true).catch(() => 0);
       const session = await openSession(s.origin, job, task); sessions.set(job.profileId!, session); openedAt.set(job.profileId!, Date.now()); scheduleArrange(true);
       return session;
     } finally { opening--; }
@@ -210,8 +218,8 @@ async function run() {
         let posted = 0, video = 0; let lastError: unknown;
         // Live progress for the web ("Đăng video 2/3 · Đang tải lên 35%"); the final report below
         // replaces it (same key).
-        const progress = (p: PostProgress) => reports.set(`${job.id}:post`, { jobId: job.id,
-          post: { posted, total: times.length, video: Math.max(1, video), step: p.step, ...(p.upload != null ? { upload: p.upload } : {}) } });
+        const progress = (p: PostProgress) => { const r = running.get(job.id); if (r) r.post = { posted, total: times.length, video: Math.max(1, video), step: p.step, ...(p.upload != null ? { upload: p.upload } : {}) }; return reports.set(`${job.id}:post`, { jobId: job.id,
+          post: { posted, total: times.length, video: Math.max(1, video), step: p.step, ...(p.upload != null ? { upload: p.upload } : {}) } }); };
         let session = sessions.get(job.profileId!);
         if (!session) { if (job.reuse) throw new Error('POST_MANUAL'); progress({ step: 'window' }); session = await openWindow(job, task); }
         const active = session;
@@ -230,7 +238,8 @@ async function run() {
           try { await postVideo(s.origin, active, { ...job, scheduleAt: when ?? undefined }, task, progress); posted++; }
           catch (e) { lastError = e; break; } // stop on the first failure (e.g. folder ran out)
         }
-        if (posted === 0) throw lastError instanceof Error ? lastError : new Error('POST_MANUAL');
+        if (posted === 0) { const r = running.get(job.id); if (r) r.post = { posted: 0, total: times.length, video: Math.max(1, video) }; throw lastError instanceof Error ? lastError : new Error('POST_MANUAL'); }
+        finish(job, { ok: !(lastError instanceof Error), posted, total: times.length, ...(lastError instanceof Error ? { error: lastError.message } : {}) });
         // Own key: a window this job opened reports its status under job.id every loop and would
         // overwrite (lose) this outcome before it is sent.
         reports.set(`${job.id}:post`, { jobId: job.id, done: true, post: { posted, total: times.length, ...(lastError instanceof Error ? { error: lastError.message } : {}) } });
@@ -248,6 +257,7 @@ async function run() {
         const progress = (hide: HideProgress) => { reports.set(`${job.id}:hide`, { jobId: job.id, hide }); const r = running.get(job.id); if (r) r.hide = hide; };
         await waitForLogin(active, task, progress);
         const result = await hidePosts(active, job, task, progress);
+        finish(job, { ok: result.status === 'completed', hide: { changed: result.changed, skipped: result.skipped }, ...(result.status === 'completed' ? {} : { error: result.status === 'stopped' ? 'INTERRUPTED' : 'HIDE_FAILED' }) });
         reports.set(`${job.id}:hide`, { jobId: job.id, hide: result, done: true,
           ...(result.status === 'completed' ? {} : { error: result.status === 'stopped' ? 'INTERRUPTED' : 'HIDE_FAILED' }) });
       }
@@ -257,8 +267,9 @@ async function run() {
         if (!session) { if (job.reuse) throw new Error('FEED_MANUAL'); session = await openWindow(job, task); }
         const active = session;
         await task.own(() => active.close());
-        const progress = (feed: FeedProgress) => reports.set(`${job.id}:feed`, { jobId: job.id, feed });
+        const progress = (feed: FeedProgress) => { const r = running.get(job.id); if (r) r.feed = feed; return reports.set(`${job.id}:feed`, { jobId: job.id, feed }); };
         const result = await browseFeed(active, job, task, progress);
+        finish(job, { ok: result.status === 'completed', feed: { watched: result.watched, liked: result.liked }, ...(result.status === 'completed' ? {} : { error: result.status === 'stopped' ? 'INTERRUPTED' : 'FEED_FAILED' }) });
         reports.set(`${job.id}:feed`, { jobId: job.id, feed: result, done: true,
           ...(result.status === 'completed' ? {} : { error: result.status === 'stopped' ? 'INTERRUPTED' : 'FEED_FAILED' }) });
       }
@@ -269,6 +280,8 @@ async function run() {
       }
     } catch (e) {
       const error = e instanceof Error && ['PROFILE_BUSY', 'INTERRUPTED', 'WRONG_PASSWORD', 'FOLDER_EMPTY', 'FOLDER_INVALID', 'POST_UNKNOWN', 'POST_MANUAL', 'POST_SCHEDULE_MANUAL', 'UPLOAD_FAILED', 'HIDE_MANUAL', 'HIDE_FAILED', 'FEED_MANUAL', 'FEED_FAILED'].includes(e.message) ? e.message : job.proxy ? 'PROXY_FAILED' : 'BROWSER_FAILED';
+      const was = running.get(job.id)?.post;
+      finish(job, { ok: false, error, ...(was ? { posted: was.posted, total: was.total } : {}) });
       // A window this job opened keeps reporting its status under job.id; give the outcome its own key.
       reports.set(sessions.get(job.profileId!)?.job.id === job.id ? `${job.id}:done` : job.id, { jobId: job.id, profileId: job.profileId, status: 'error', done: true, error });
     } finally { job.password = null; job.twofa = null; running.delete(job.id); }
@@ -280,12 +293,16 @@ async function run() {
       tiles: () => [...sessions.entries()].map(([id, session]): Tile => {
         const job = [...running.values()].find(r => r.profileId === id && r.kind !== 'open');
         return { profileId: id, username: session.job.username ?? '?', status: windowStatus.get(id) ?? 'starting', openedAt: openedAt.get(id) ?? Date.now(),
-          ...(job ? { job: { kind: job.kind, startedAt: job.startedAt, ...(job.hide ? { hide: { changed: job.hide.changed, skipped: job.hide.skipped, message: job.hide.message } } : {}) } } : {}) };
+          ...(job ? { job: { kind: job.kind, startedAt: job.startedAt,
+            ...(job.hide ? { hide: { changed: job.hide.changed, skipped: job.hide.skipped, message: job.hide.message } } : {}),
+            ...(job.post ? { post: job.post } : {}),
+            ...(job.feed ? { feed: { watched: job.feed.watched, liked: job.feed.liked, message: job.feed.message } } : {}) } } : {}),
+          ...(lastResult.has(id) ? { last: lastResult.get(id) } : {}) };
       }),
       page: id => { const pages = sessions.get(id)?.context.pages() ?? []; return pages.filter(p => !p.isClosed()).at(-1); },
       close: async id => { await cancelProfile(id); await close(id); },
       limit: () => ({ max: maxWindows, used: sessions.size, opening }),
-      arrange: raise => pushGlue(raise),
+      arrange: raise => pushGlue(false, raise),
       stage: px => { if (px !== stageSide) { stageSide = px; void pushGlue(false).catch(() => {}); } },
     }).catch(() => null);
     const agentDir = fileURLToPath(new URL('..', import.meta.url));

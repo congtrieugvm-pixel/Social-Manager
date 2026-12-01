@@ -12,9 +12,17 @@ import { MANAGER_HTML } from './manager-page.js';
 // shows every open TikTok window as a live tile. Opened in an Edge app window by
 // `main.js manager` (Desktop shortcut). Nothing here leaves the machine.
 
+/** A post in progress: video n of total, the step, the upload %. */
+export interface TilePost { posted: number; total: number; video?: number; step?: string; upload?: number }
+/** How the last post / hide / feed in this window ended. */
+export interface LastResult {
+  kind: string; at: number; ok: boolean; error?: string;
+  posted?: number; total?: number; hide?: { changed: number; skipped: number }; feed?: { watched: number; liked: number };
+}
 export interface Tile {
   profileId: string; username: string; status: string; openedAt: number;
-  job?: { kind: string; startedAt: number; hide?: { changed: number; skipped: number; message: string } };
+  job?: { kind: string; startedAt: number; hide?: { changed: number; skipped: number; message: string }; post?: TilePost; feed?: { watched: number; liked: number; message: string } };
+  last?: LastResult;
 }
 export interface ManagerHost {
   tiles(): Tile[];
@@ -187,22 +195,23 @@ function boardState(): Promise<'window' | 'process' | 'none'> {
 }
 const edgePath = () => [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA]
   .filter(Boolean).map(base => join(base!, 'Microsoft', 'Edge', 'Application', 'msedge.exe')).find(p => existsSync(p));
-function launchBoard(url: string, size: string) {
+function launchBoard(url: string, size: string, quiet = false) {
   const edge = edgePath();
   if (!edge) return false;
-  const args = [`--app=${url}`, `--window-size=${size}`, '--window-position=0,0', `--user-data-dir=${BOARD_DIR}`, '--no-first-run', '--start-maximized', '--disable-features=Translate,msTranslate,msEdgeTranslate'];
+  const args = [`--app=${url}`, `--window-size=${size}`, '--window-position=0,0', `--user-data-dir=${BOARD_DIR}`, '--no-first-run', ...(quiet ? [] : ['--start-maximized']), '--disable-features=Translate,msTranslate,msEdgeTranslate'];
   // The agent runs hidden (autostart), and a window started straight from it inherits that and
   // opens MINIMIZED. Start-Process sets the show state explicitly: the board opens maximized.
   const quote = (s: string) => `'${s.replace(/'/g, "''")}'`;
-  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Start-Process -FilePath ${quote(edge)} -WindowStyle Maximized -ArgumentList ${args.map(a => quote(`"${a}"`)).join(',')}`],
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Start-Process -FilePath ${quote(edge)} -WindowStyle ${quiet ? 'Minimized' : 'Maximized'} -ArgumentList ${args.map(a => quote(`"${a}"`)).join(',')}`],
     { windowsHide: true, timeout: 20000 }, () => {});
   return true;
 }
 /** Open the board (maximized: its stage holds the browsers) if it isn't open when a browser feature
  *  starts, and wait for its window. Resolves true if it was opened now. */
-export async function ensureBoard(url: string): Promise<boolean> {
+export async function ensureBoard(url: string, quiet = false): Promise<boolean> {
   if (await boardState() !== 'none') return false;
-  if (!launchBoard(url, '1440,900')) return false;
+  // quiet: opened minimized on the taskbar — never over what the user is working on.
+  if (!launchBoard(url, '1440,900', quiet)) return false;
   for (let i = 0; i < 20; i++) { await new Promise(r => setTimeout(r, 500)); if (await boardState() === 'window') break; }
   return true;
 }

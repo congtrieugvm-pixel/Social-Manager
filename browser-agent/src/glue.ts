@@ -44,6 +44,66 @@ public static class SmGlue {
   [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr h, int i);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int s);
+  [StructLayout(LayoutKind.Sequential)] public struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public POINT pt; }
+  public delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
+  [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc proc, uint pid, uint tid, uint flags);
+  [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint min, uint max);
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder s, ref int n);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+
+  // A browser window is put INTO the board the moment it appears (a Windows "shown" event), before
+  // the user sees it anywhere else: in the next free cell of the stage, right above the board in the
+  // z-order (so it never covers the app the user is working in), or minimized with a minimized board.
+  static WinEventProc showProc; // kept alive for the hook
+  static readonly Dictionary<uint, bool> foxPids = new Dictionary<uint, bool>();
+  static bool IsCamoufox(uint pid) {
+    bool known; lock (foxPids) if (foxPids.TryGetValue(pid, out known)) return known;
+    bool fox = false;
+    IntPtr p = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+    if (p != IntPtr.Zero) {
+      var s = new StringBuilder(1024); int n = s.Capacity;
+      if (QueryFullProcessImageName(p, 0, s, ref n)) fox = s.ToString().IndexOf("camoufox", StringComparison.OrdinalIgnoreCase) >= 0;
+      CloseHandle(p);
+    }
+    lock (foxPids) foxPids[pid] = fox;
+    return fox;
+  }
+  static void HookThread() {
+    showProc = OnShown;
+    SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, showProc, 0, 0, 0x0002); // EVENT_OBJECT_SHOW, out of context, skip own process
+    MSG m; while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) { }
+  }
+  static void OnShown(IntPtr hook, uint ev, IntPtr h, int idObject, int idChild, uint thread, uint time) {
+    if (idObject != 0 || idChild != 0 || h == IntPtr.Zero) return;
+    try {
+      var cls = new StringBuilder(64); GetClassName(h, cls, 64);
+      if (cls.ToString() != "MozillaWindowClass" || GetWindow(h, 4) != IntPtr.Zero) return;
+      if ((GetWindowLongPtr(h, -16).ToInt64() & 0x00C00000L) != 0x00C00000L) return;
+      uint pid; GetWindowThreadProcessId(h, out pid);
+      if (!IsCamoufox(pid)) return;
+      IntPtr b; RECT st; int n, c; bool iconic, en;
+      lock (gate) { b = snapBoard; st = snapStage; n = snapCount; c = snapCols; iconic = snapIconic; en = on; dirty = true; }
+      if (!en || b == IntPtr.Zero || !IsWindow(b)) return;
+      if (iconic || IsIconic(b)) { ShowWindow(h, 7); return; } // with the (minimized) board
+      // The next cell of the grid with this window added.
+      int total = n + 1, cc = c <= 0 ? (int)Math.Ceiling(Math.Sqrt(total)) : Math.Min(c, total), rows = (total + cc - 1) / cc;
+      int gap = Math.Max(2, (int)(4 * GetDpiForWindow(b) / 96.0));
+      int cw = (st.R - st.L - gap * (cc + 1)) / cc, ch = (st.B - st.T - gap * (rows + 1)) / rows;
+      if (cw > 50 && ch > 50) {
+        int i = n;
+        RECT r; GetWindowRect(h, out r); RECT f = Frame(h);
+        int l = f.L - r.L, t = f.T - r.T, rr = r.R - f.R, bb = r.B - f.B;
+        MoveWindow(h, st.L + gap + (i % cc) * (cw + gap) - l, st.T + gap + (i / cc) * (ch + gap) - t, cw + l + rr, ch + t + bb, true);
+      }
+      // Right above the board, without the focus: behind whatever the user is working in.
+      // (Below the window just above the board; if that one is "always on top", just above the board's band.)
+      IntPtr above = GetWindow(b, 3);
+      bool aboveTopmost = above != IntPtr.Zero && (GetWindowLongPtr(above, -20).ToInt64() & 0x8L) != 0;
+      if (above != h) SetWindowPos(h, above == IntPtr.Zero || aboveTopmost ? IntPtr.Zero : above, 0, 0, 0, 0, 0x0013);
+      if (taskbar != null) { try { taskbar.DeleteTab(h); } catch { } }
+    } catch { }
+  }
 
   static readonly object gate = new object();
   static string[] ids = new string[0]; static int cols = 0, side = 0; static bool on = true, raiseReq = false, dirty = true, quit = false;
@@ -74,6 +134,7 @@ public static class SmGlue {
     try { taskbar = (ISmTaskbarList)new SmTaskbarList(); taskbar.HrInit(); } catch { taskbar = null; }
     var reader = new Thread(() => { string line; try { while ((line = Console.In.ReadLine()) != null) Parse(line); } catch { } lock (gate) quit = true; });
     reader.IsBackground = true; reader.Start();
+    var hooker = new Thread(HookThread); hooker.IsBackground = true; hooker.Start();
     while (true) {
       bool q; lock (gate) q = quit;
       if (q) break;
@@ -83,27 +144,34 @@ public static class SmGlue {
     ReleaseAll();
   }
 
+  // What the "window just appeared" hook needs (it runs on its own thread): the board, its stage,
+  // how many browsers are in it, the columns. Refreshed every tick.
+  static IntPtr snapBoard = IntPtr.Zero; static RECT snapStage; static int snapCount = 0, snapCols = 0; static bool snapIconic = false;
+
   static void Tick() {
     string[] want; int c, sd; bool en, rz, d;
     // A "show" request stays pending until the board exists (it may still be starting up).
     lock (gate) { want = ids; c = cols; sd = side; en = on; rz = raiseReq; d = dirty; dirty = false; }
-    if (!en || want.Length == 0) { ReleaseAll(); return; }
+    if (!en) { ReleaseAll(); lock (gate) snapBoard = IntPtr.Zero; return; }
     var now = DateTime.UtcNow;
-    bool missing = false;
-    foreach (var id in want) { IntPtr h; if (!wins.TryGetValue(id, out h) || !IsWindow(h)) missing = true; }
-    if (d || (missing && (now - lastFind).TotalSeconds > 1.5)) { Resolve(want); lastFind = now; }
     if (board == IntPtr.Zero || !IsWindow(board)) {
       board = IntPtr.Zero;
       if ((now - lastBoardFind).TotalSeconds > 1.5) { board = FindBoard(); lastBoardFind = now; }
     }
-    if (board == IntPtr.Zero) { ReleaseAll(); return; }
+    if (board == IntPtr.Zero) { ReleaseAll(); lock (gate) snapBoard = IntPtr.Zero; return; }
+    bool missing = false;
+    foreach (var id in want) { IntPtr h; if (!wins.TryGetValue(id, out h) || !IsWindow(h)) missing = true; }
+    if (want.Length > 0 && (d || (missing && (now - lastFind).TotalSeconds > 1.5))) { Resolve(want); lastFind = now; }
     if (rz) lock (gate) raiseReq = false;
     var list = new List<IntPtr>();
     foreach (var id in want) { IntPtr h; if (wins.TryGetValue(id, out h) && IsWindow(h) && !list.Contains(h)) list.Add(h); }
     foreach (var h in new List<IntPtr>(untabbed)) if (!list.Contains(h)) Release(h);
+    bool iconic = IsIconic(board);
+    RECT stNow = iconic ? snapStage : Stage(board, sd);
+    lock (gate) { snapBoard = board; snapIconic = iconic; snapStage = stNow; snapCount = list.Count; snapCols = c; }
     if (list.Count == 0) return;
-    // A feature starting while the board is minimized (or it was launched minimized) brings it back, full size.
-    if (rz && IsIconic(board)) ShowWindow(board, 3);
+    // Nothing is ever brought to the front by itself: the browsers come up with the board only when
+    // the user brings the board up (clicks it, restores it, presses "Xếp lại" on it).
     // Board minimized: the browsers are minimized with it (never hidden: a hidden window is hard to
     // find again), and come back with it.
     if (IsIconic(board)) { foreach (var h in list) if (!IsIconic(h)) ShowWindow(h, 7); hidden = true; return; }
@@ -125,8 +193,7 @@ public static class SmGlue {
         for (int i = 0; i < n; i++) Place(list[i], st.L + gap + (i % cc) * (cw + gap), st.T + gap + (i / cc) * (ch + gap), cw, ch);
     }
     // Clicking the board must not cover the browsers: keep them right above it.
-    if (rz) Raise(board);
-    if (rz || GetForegroundWindow() == board) { if (AnyBelow(board, list)) foreach (var h in list) Raise(h); }
+    if (GetForegroundWindow() == board) { if (AnyBelow(board, list)) foreach (var h in list) Raise(h); }
   }
 
   static RECT Frame(IntPtr h) { RECT f; if (DwmGetWindowAttribute(h, 9, out f, 16) != 0) GetWindowRect(h, out f); return f; }
@@ -217,7 +284,8 @@ $code = [System.IO.File]::ReadAllText($env:SM_GLUE_CS)
 Add-Type -TypeDefinition $code -ReferencedAssemblies System.Management
 [SmGlue]::Run()`;
 
-export interface GlueState { ids: string[]; cols: number; side: number; on: boolean; raise?: boolean }
+/** warm: start the helper even with no window yet (a window is about to open: catch it as it appears). */
+export interface GlueState { ids: string[]; cols: number; side: number; on: boolean; raise?: boolean; warm?: boolean }
 
 /** One helper per agent; restarted if it dies. */
 export class Glue {
@@ -228,7 +296,7 @@ export class Glue {
   update(state: GlueState) {
     const line = `ids=${state.ids.filter(id => /^[a-f0-9-]{36}$/.test(id)).join(',')};cols=${Math.max(0, Math.floor(state.cols))};side=${Math.max(0, Math.floor(state.side))};on=${state.on ? 1 : 0};raise=${state.raise ? 1 : 0}`;
     // Nothing to hold and no helper yet: don't start one.
-    if (!this.proc && (!state.on || !state.ids.length)) return;
+    if (!this.proc && (!state.on || (!state.ids.length && !state.warm))) return;
     if (line === this.last && !state.raise) return;
     this.last = line;
     this.ensure()?.stdin?.write(line + '\n');

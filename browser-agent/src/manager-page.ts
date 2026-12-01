@@ -52,6 +52,10 @@ main { padding:20px 22px 40px; }
 .task { flex:1; min-width:0; font-size:12px; color:var(--muted); }
 .task div { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .task .msg { color:var(--ink); opacity:.85; }
+.task .msg.ok { color:var(--accent); opacity:1; font-weight:550; }
+.task .msg.err { color:var(--danger); opacity:1; font-weight:550; white-space:normal; }
+.task .bar { height:4px; margin-top:5px; border-radius:3px; background:var(--bg2); overflow:hidden; }
+.task .bar span { display:block; height:100%; background:var(--accent); transition:width .4s; }
 .foot .btn { min-height:30px; padding:0 10px; font-size:12px; }
 .empty { display:grid; place-items:center; gap:6px; text-align:center; padding:90px 20px; color:var(--muted); }
 .empty b { color:var(--ink); font-size:15px; }
@@ -135,7 +139,22 @@ body.docked .empty { padding:40px 8px; }
   var grid = document.getElementById('grid'), empty = document.getElementById('empty');
   var tiles = {}, shotUrls = {}, shotAt = {}, busy = {};
   var STATUS = { starting: 'Đang mở', open: 'Đã mở', logged_in: 'Đã đăng nhập', unverified: 'Chưa xác minh', needs_verification: 'Cần xác minh', wrong_account: 'Nhầm tài khoản', closed: 'Đã đóng' };
-  var KIND = { open: 'Mở trình duyệt', hide: 'Ẩn bài', post: 'Đăng video' };
+  var KIND = { open: 'Mở trình duyệt', hide: 'Ẩn bài', post: 'Đăng video', feed: 'Lướt feed' };
+  var STEP = { window: 'Đang mở trình duyệt', login: 'Đang đăng nhập', open: 'Mở trang đăng', queue: 'Chờ lượt tải lên (cùng proxy)', file: 'Chọn video', caption: 'Điền caption', schedule: 'Đặt lịch', upload: 'Đang tải lên', submit: 'Bấm Đăng', confirm: 'Chờ TikTok xác nhận' };
+  var ERR = { FOLDER_EMPTY: 'Thư mục hết video chưa đăng', FOLDER_INVALID: 'Thư mục không hợp lệ', UPLOAD_FAILED: 'TikTok không nhận video (tải lên thất bại)', POST_MANUAL: 'Chưa đăng được (cần đăng nhập/xác minh hoặc TikTok đổi giao diện)', POST_UNKNOWN: 'Đã bấm Đăng nhưng không rõ kết quả', POST_SCHEDULE_MANUAL: 'Không đặt được lịch đăng', WRONG_PASSWORD: 'Sai mật khẩu', PROXY_FAILED: 'Proxy lỗi', BROWSER_FAILED: 'Trình duyệt lỗi', INTERRUPTED: 'Đã dừng', PROFILE_BUSY: 'Hồ sơ đang bận', HIDE_MANUAL: 'Cần đăng nhập để ẩn bài', HIDE_FAILED: 'Ẩn bài chưa xong', FEED_MANUAL: 'Cần đăng nhập để lướt feed', FEED_FAILED: 'Lướt feed bị lỗi' };
+  function errText(code) { return ERR[code] || code || 'Lỗi'; }
+  // How the last post / hide / feed in this window ended.
+  function lastText(l, now) {
+    var when = ' · ' + ago(now - l.at) + ' trước';
+    if (l.kind === 'post') {
+      var count = l.total ? (l.posted || 0) + '/' + l.total + ' video' : '';
+      if (l.ok) return 'Đã đăng ' + count + when;
+      return 'Lỗi: ' + errText(l.error) + (l.total ? ' · đã đăng ' + count : '') + when;
+    }
+    if (l.kind === 'hide') return (l.ok ? 'Đã ẩn xong' : 'Lỗi: ' + errText(l.error)) + (l.hide ? ' · ' + l.hide.changed + ' bài đã ẩn' : '') + when;
+    if (l.kind === 'feed') return (l.ok ? 'Lướt xong' : 'Lỗi: ' + errText(l.error)) + (l.feed ? ' · xem ' + l.feed.watched + ', tim ' + l.feed.liked : '') + when;
+    return (l.ok ? 'Xong' : 'Lỗi: ' + errText(l.error)) + when;
+  }
   var WARN = ['needs_verification', 'wrong_account', 'unverified'];
 
   // Tile size (remembered on this PC).
@@ -192,8 +211,9 @@ body.docked .empty { padding:40px 8px; }
     var img = el('img'); img.alt = ''; img.hidden = true;
     var wait = el('span', 'wait', 'Đang chụp màn hình…'), stale = el('span', 'stale', 'Ảnh cũ'); stale.hidden = true;
     shot.append(img, wait, stale, el('span', 'hint', 'Bấm để mở cửa sổ'));
-    var foot = el('div', 'foot'), task = el('div', 'task'), line1 = el('div'), line2 = el('div', 'msg');
-    task.append(line1, line2);
+    var foot = el('div', 'foot'), task = el('div', 'task'), line1 = el('div'), line2 = el('div', 'msg'), bar = el('div', 'bar'), fill = el('span');
+    bar.append(fill); bar.hidden = true;
+    task.append(line1, line2, bar);
     var focus = el('button', 'btn', 'Mở cửa sổ'), close = el('button', 'btn danger', 'Đóng');
     foot.append(task, focus, close);
     root.append(top, shot, foot);
@@ -207,7 +227,7 @@ body.docked .empty { padding:40px 8px; }
       close.disabled = true; close.textContent = 'Đang đóng…';
       post('/api/close/' + t.profileId).then(refresh);
     };
-    return { root: root, dot: dot, name: name, tag: tag, img: img, wait: wait, stale: stale, line1: line1, line2: line2, shot: shot };
+    return { root: root, dot: dot, name: name, tag: tag, img: img, wait: wait, stale: stale, line1: line1, line2: line2, bar: bar, fill: fill, shot: shot };
   }
 
   function update(view, t, now) {
@@ -218,15 +238,26 @@ body.docked .empty { padding:40px 8px; }
     view.tag.className = 'tag' + (warn ? ' warn' : t.status === 'starting' ? ' muted' : '');
     view.root.className = 'tile' + (warn ? ' warn' : '');
     view.dot.className = 'dot' + (t.job ? ' on' : '');
+    view.line2.className = 'msg'; view.bar.hidden = true;
     if (t.job) {
-      var text = KIND[t.job.kind] || t.job.kind;
-      if (t.job.hide) text += ' · ' + t.job.hide.changed + ' đã ẩn · ' + t.job.hide.skipped + ' vốn riêng tư';
+      var text = KIND[t.job.kind] || t.job.kind, detail = '';
+      var p = t.job.post;
+      if (p) {
+        // "Đăng video 2/3 · 1 phút" / "Đang tải lên 35% · đã đăng 1"
+        text = 'Đăng video ' + Math.max(1, p.video || 1) + '/' + p.total;
+        detail = (STEP[p.step] || 'Đang đăng') + (p.step === 'upload' && typeof p.upload === 'number' ? ' ' + p.upload + '%' : '') + (p.posted ? ' · đã đăng ' + p.posted : '');
+        if (p.step === 'upload' && typeof p.upload === 'number') { view.bar.hidden = false; view.fill.style.width = Math.max(2, Math.min(100, p.upload)) + '%'; }
+      }
+      if (t.job.hide) { text += ' · ' + t.job.hide.changed + ' đã ẩn · ' + t.job.hide.skipped + ' vốn riêng tư'; detail = t.job.hide.message || ''; }
+      if (t.job.feed) detail = t.job.feed.message || ('Đã xem ' + t.job.feed.watched + ', tim ' + t.job.feed.liked);
       view.line1.textContent = text + ' · ' + ago(now - t.job.startedAt);
-      view.line2.textContent = t.job.hide && t.job.hide.message ? t.job.hide.message : '';
+      view.line2.textContent = detail;
     } else {
       view.line1.textContent = 'Đang mở, không chạy lệnh · ' + ago(now - t.openedAt);
-      view.line2.textContent = '';
+      view.line2.textContent = t.last ? lastText(t.last, now) : '';
+      if (t.last) view.line2.className = 'msg ' + (t.last.ok ? 'ok' : 'err');
     }
+    if (t.last && !t.last.ok && !t.job) view.root.className = 'tile warn';
   }
 
   // One screenshot request per tile at a time, about once a second.
