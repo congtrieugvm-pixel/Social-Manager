@@ -47,7 +47,7 @@ export default function BrowserManager() {
   const [error, setError] = useState(''); const [message, setMessage] = useState(''); const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState(''); const [filter, setFilter] = useState('');
   const [selected, setSelected] = useState<number[]>([]); const [deviceId, setDeviceId] = useState('');
-  const autofill = true; const [mode, setMode] = useState('inherit'); const [proxyId, setProxyId] = useState(''); const [spreadGroup, setSpreadGroup] = useState('');
+  const autofill = true; const [mode, setMode] = useState('inherit'); const [proxyId, setProxyId] = useState(''); const [spreadGroup, setSpreadGroup] = useState(''); const [pickedProxies, setPickedProxies] = useState<number[]>([]); const [groupTarget, setGroupTarget] = useState('');
   const [editing, setEditing] = useState(false); const [proxy, setProxy] = useState(blankProxy);
   const [postFolder, setPostFolder] = useState('');
   const [postCaption, setPostCaption] = useState('');
@@ -117,15 +117,17 @@ export default function BrowserManager() {
     setBusy(true); setError(''); setMessage('');
     try {
       const res = await postJson('/api/browser/' + route, body);
-      const value = await safeJson<{ code?: string; expiresAt?: number; added?: number; assigned?: number; proxies?: number; split?: { name: string; accounts: number }[]; results?: { id: number; ok: boolean; error?: string }[] }>(res);
+      const value = await safeJson<{ code?: string; expiresAt?: number; added?: number; grouped?: number; groupName?: string | null; assigned?: number; proxies?: number; split?: { name: string; accounts: number }[]; results?: { id: number; ok: boolean; error?: string }[] }>(res);
       if (!res.ok || value.error) throw new Error(value.error || 'Thao tác thất bại');
       const failed = value.results?.filter(r => !r.ok) ?? [];
       if (failed.length) setError(failed.map(r => `#${r.id}: ${r.error}`).join(' · '));
       else setMessage(route === 'jobs' ? 'Đã gửi lệnh. Máy đang rảnh có thể mất 15 giây để nhận.'
         : value.added ? `Đã thêm ${value.added} proxy.`
+        : route === 'proxies/group' ? (value.groupName ? `Đã đưa ${value.grouped} proxy vào nhóm “${value.groupName}”.` : `Đã bỏ ${value.grouped} proxy khỏi nhóm.`)
         : route === 'proxies/distribute' ? `Đã chia ${value.assigned} tài khoản cho ${value.proxies} proxy: ${(value.split ?? []).filter(s => s.accounts).map(s => `${s.name} (${s.accounts})`).join(', ')}. Áp dụng từ lần mở trình duyệt tới.`
         : 'Đã lưu thay đổi.');
       if (route === 'proxies/save') { setEditing(false); setProxy(blankProxy); }
+      if (route === 'proxies/group') { setPickedProxies([]); setGroupTarget(''); }
       await refresh();
     } catch (e) { setError(e instanceof Error ? e.message : 'Không thể thực hiện'); }
     finally { setBusy(false); }
@@ -349,11 +351,27 @@ export default function BrowserManager() {
       <div className={styles.proxyLayout}>
         <section className={styles.panel}>
           <div className={styles.sectionHeading}><div><h2>Danh sách proxy</h2><p>{data?.proxies.length ?? 0} proxy</p></div><button className="btn btn-primary" onClick={() => { setProxy(blankProxy); setEditing(true); }}><Plus size={16} />Thêm proxy</button></div>
+          <datalist id="proxy-group-names">{proxyGroups.filter(g => g.name).map(g => <option key={g.name} value={g.name} />)}</datalist>
+          {data && !!data.proxies.length && <div className={styles.groupBox}>
+            <div className={styles.groupBoxHead}><b>Nhóm proxy</b><small>Dùng để “Chia proxy” đều cho nhiều tài khoản (tab tài khoản TikTok hoặc mục Proxy tài khoản).</small></div>
+            <div className={styles.groupChips}>
+              {proxyGroups.filter(g => g.name).map(g => <span key={g.name} className={styles.groupChip}>
+                <b>{g.name}</b><small>{g.list.length} proxy · {g.list.filter(p => p.enabled).length} bật</small>
+                <button type="button" className="btn btn-quiet" onClick={() => setPickedProxies(g.list.map(p => p.id))}>Chọn cả nhóm</button>
+              </span>)}
+              {!proxyGroups.some(g => g.name) && <small className={styles.hint}>Chưa có nhóm nào. Tick các proxy bên dưới, gõ tên nhóm (VD: Korea) rồi bấm “Đưa vào nhóm”.</small>}
+            </div>
+            <div className={styles.row}>
+              <input list="proxy-group-names" maxLength={60} aria-label="Tên nhóm proxy" placeholder="Tên nhóm, VD: Korea" value={groupTarget} onChange={event => setGroupTarget(event.target.value)} />
+              <button className="btn btn-primary" disabled={busy || !pickedProxies.length || !groupTarget.trim()} onClick={() => void act('proxies/group', { ids: pickedProxies, groupName: groupTarget })}>Đưa {pickedProxies.length || ''} proxy vào nhóm</button>
+              {!!pickedProxies.length && <button className="btn btn-quiet" disabled={busy} onClick={() => void act('proxies/group', { ids: pickedProxies, groupName: '' })}>Bỏ khỏi nhóm</button>}
+              {!!pickedProxies.length && <button className="btn btn-quiet" disabled={busy} onClick={() => setPickedProxies([])}>Bỏ chọn</button>}
+            </div>
+          </div>}
           {editing && <form className={styles.form} onSubmit={event => { event.preventDefault(); void act('proxies/save', proxy); }}>
             <h3>{proxy.id ? 'Sửa proxy' : 'Thêm proxy'}</h3>
             <label>Tên<input required value={proxy.name} onChange={event => setProxy({ ...proxy, name: event.target.value })} /></label>
             <label>Nhóm proxy<input list="proxy-group-names" maxLength={60} placeholder="VD: Mexico (để trống nếu không nhóm)" value={proxy.groupName} onChange={event => setProxy({ ...proxy, groupName: event.target.value })} /></label>
-            <datalist id="proxy-group-names">{proxyGroups.filter(g => g.name).map(g => <option key={g.name} value={g.name} />)}</datalist>
             {proxy.id
               ? <label className={styles.wide}>Proxy<input required placeholder="host:port@user@pass" value={proxy.server} onChange={event => setProxy({ ...proxy, server: event.target.value })} /></label>
               : <label className={styles.wide}>Proxy (mỗi dòng một proxy)<textarea required rows={4} placeholder={'host:port@user@pass\nhost:port@user@pass'} value={proxy.server} onChange={event => setProxy({ ...proxy, server: event.target.value })} /></label>}
@@ -367,7 +385,7 @@ export default function BrowserManager() {
           {group.list.map(proxy => {
             const check = data.checks.find(check => check.proxyId === proxy.id && check.deviceId === deviceId && check.revision === proxy.revision);
             return <div key={proxy.id} className={styles.proxy}>
-              <div className={styles.proxyHeading}><b>{proxy.name}</b><Badge tone={!proxy.enabled ? 'neutral' : check?.ip ? 'good' : check?.error ? 'warn' : 'neutral'}>{!proxy.enabled ? 'Đã tắt' : check?.ip ? 'Kết nối tốt' : check?.error ? 'Kiểm tra thất bại' : 'Chưa kiểm tra'}</Badge></div>
+              <div className={styles.proxyHeading}><label className={styles.proxyPick}><input type="checkbox" aria-label={`Chọn proxy ${proxy.name}`} checked={pickedProxies.includes(proxy.id)} onChange={event => setPickedProxies(list => event.target.checked ? [...list, proxy.id] : list.filter(id => id !== proxy.id))} /><b>{proxy.name}</b></label><Badge tone={!proxy.enabled ? 'neutral' : check?.ip ? 'good' : check?.error ? 'warn' : 'neutral'}>{!proxy.enabled ? 'Đã tắt' : check?.ip ? 'Kết nối tốt' : check?.error ? 'Kiểm tra thất bại' : 'Chưa kiểm tra'}</Badge></div>
               <code>{proxy.server}</code><small>{check?.ip ? `IP ${check.ip} · ${check.latency ?? '?'} ms` : 'Kiểm tra từ máy Windows đang chọn'} · {proxy.hasPassword ? 'Đã lưu mật khẩu' : 'Không có mật khẩu'}</small>
               <div className={styles.row}><button className="btn" disabled={busy || !selectedDevice || !proxy.enabled} onClick={() => void act('jobs', { kind: 'check_proxy', proxyId: proxy.id, deviceId })}>Kiểm tra</button><button className="btn" disabled={busy} onClick={() => { setProxy({ ...blankProxy, id: proxy.id, name: proxy.name, server: proxy.server, enabled: !!proxy.enabled, groupName: proxy.groupName ?? '' }); setEditing(true); }}>Sửa</button><button className="btn btn-quiet" disabled={busy} onClick={async () => { if (await confirmDialog({ message: `Xóa proxy ${proxy.name}?`, confirmLabel: 'Xóa', danger: true })) void act('proxies/delete', { id: proxy.id }); }}>Xóa</button></div>
             </div>;
@@ -375,7 +393,7 @@ export default function BrowserManager() {
           </div>)}
           {data && !data.proxies.length && !editing && <div className={styles.empty}><Shield size={30} /><b>Chưa có proxy</b><span>Thêm proxy để gán cho tài khoản hoặc nhóm.</span></div>}
         </section>
-        <section className={styles.panel}><div className={styles.sectionHeading}><div><h2>Proxy theo nhóm</h2><p>Áp dụng từ lần mở browser tiếp theo.</p></div></div>
+        <section className={styles.panel}><div className={styles.sectionHeading}><div><h2>Proxy theo nhóm tài khoản</h2><p>Proxy chung cho cả một nhóm tài khoản TikTok. Áp dụng từ lần mở browser tiếp theo.</p></div></div>
           {data?.groups.map(group => <label className={styles.group} key={group.id}>{group.name}<select aria-label={`Proxy nhóm ${group.name}`} disabled={busy} value={group.proxyId ?? ''} onChange={event => void act('assign', { groupId: group.id, proxyId: event.target.value ? Number(event.target.value) : null })}><option value="">Không dùng proxy</option>{data.proxies.map(proxy => <option key={proxy.id} value={proxy.id}>{proxy.name}</option>)}</select></label>)}
           {data && !data.groups.length && <div className={styles.empty}><Users size={28} /><span>Chưa có nhóm tài khoản.</span></div>}
         </section>

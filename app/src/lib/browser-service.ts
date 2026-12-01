@@ -268,6 +268,16 @@ export async function saveProxy(owner: number, b: Record<string, unknown>) {
   else await db.insert(proxies).values(values);
   return { ok: true };
 }
+/** Put proxies into a group (a new name creates the group), or take them out (empty name).
+ *  The group doesn't change how a proxy connects, so windows don't need reopening. */
+export async function setProxyGroup(owner: number, b: Record<string, unknown>) {
+  if (!Array.isArray(b.ids) || !b.ids.length || b.ids.length > 500) fail('Chọn proxy');
+  const list = [...new Set(b.ids.map(id))];
+  const groupName = groupNameOf(b.groupName);
+  for (let i = 0; i < list.length; i += 90)
+    await db.update(proxies).set({ groupName }).where(and(eq(proxies.ownerUserId, owner), inArray(proxies.id, list.slice(i, i + 90))));
+  return { ok: true, grouped: list.length, groupName };
+}
 /** Add many proxies (one per line, any format parseProxyInput accepts) into one group. A bad line
  *  is reported by its number and nothing is saved. */
 async function importProxies(owner: number, lines: string[], name: string, groupName: string | null, enabled: boolean) {

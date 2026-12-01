@@ -86,6 +86,15 @@
 .proxy:last-child { padding-bottom:0; }
 .proxyHeading { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px; }
 .proxyHeading b { font-size:14px; }
+.groupBox { display:grid; gap:10px; margin:4px 0 14px; padding:14px; border:1px solid var(--line); border-radius:10px; }
+.groupBoxHead { display:grid; gap:2px; }
+.groupBoxHead small { color:var(--muted); font-size:12.5px; }
+.groupChips { display:flex; flex-wrap:wrap; gap:8px; }
+.groupChip { display:inline-flex; align-items:center; gap:8px; padding:4px 4px 4px 12px; border:1px solid var(--line); border-radius:999px; }
+.groupChip small { color:var(--muted); font-size:12px; }
+.groupChip .btn { min-height:28px; padding:0 10px; font-size:12px; }
+.proxyPick { display:inline-flex; align-items:center; gap:8px; cursor:pointer; }
+.proxyPick input { width:16px; height:16px; }
 .proxyGroup { margin-top:18px; }
 .proxyGroup:first-of-type { margin-top:4px; }
 .proxyGroupTitle { display:flex; align-items:baseline; justify-content:space-between; gap:10px; padding:8px 12px; border-radius:8px; background:var(--bg-2, var(--line)); }
