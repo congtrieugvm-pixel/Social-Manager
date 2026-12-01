@@ -9,6 +9,8 @@ const AUTHORIZE = 'https://login.microsoftonline.com/consumers/oauth2/v2.0/autho
 const TOKEN = 'https://login.microsoftonline.com/consumers/oauth2/v2.0/token';
 export const MAIL_REDIRECT = 'https://login.microsoftonline.com/common/oauth2/nativeclient';
 export const MAIL_SCOPE = 'https://outlook.office.com/IMAP.AccessAsUser.All offline_access';
+/** Mailbox tokens bought/issued for Microsoft Graph (not IMAP) read mail through Graph instead. */
+export const GRAPH_SCOPE = 'https://graph.microsoft.com/Mail.Read offline_access';
 
 const b64url = (b: Buffer) => b.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
@@ -42,8 +44,8 @@ export function exchangeCode(code: string, verifier: string, clientId = MAIL_CLI
 }
 
 /** Redeem a stored refresh token for a fresh access token (used before every read). */
-export function refreshTokens(refreshToken: string, clientId = MAIL_CLIENT_ID) {
-  return tokenRequest({ client_id: clientId, grant_type: 'refresh_token', refresh_token: refreshToken, scope: MAIL_SCOPE });
+export function refreshTokens(refreshToken: string, clientId = MAIL_CLIENT_ID, scope = MAIL_SCOPE) {
+  return tokenRequest({ client_id: clientId, grant_type: 'refresh_token', refresh_token: refreshToken, scope });
 }
 
 // ── fviainboxes.com: a public temp-mail inbox (no password), the recovery mailbox for

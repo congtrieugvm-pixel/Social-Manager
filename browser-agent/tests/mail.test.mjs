@@ -74,7 +74,7 @@ test('authorize URL carries PKCE, login hint and the IMAP scope', () => {
 
 import { ensureMailAccess, pollTikTokCode } from '../dist/maillogin.js';
 
-test('ensureMailAccess: redeem stored token, else browser login; no creds fails', async () => {
+test('ensureMailAccess: OAuth token → IMAP, else Graph, never a browser; no token → browser login; no creds fails', async () => {
   const stored = { email: 'a@hotmail.com', mailPassword: 'p', recoveryEmail: 'r@fviainboxes.com', refreshToken: 'RT', clientId: 'CID' };
   let refreshed = 0, logged = 0;
   const deps = { refresh: async (rt, cid) => { refreshed++; assert.equal(rt, 'RT'); assert.equal(cid, 'CID'); return { accessToken: 'AT', refreshToken: 'RT2', expiresAt: 0 }; },
@@ -82,8 +82,18 @@ test('ensureMailAccess: redeem stored token, else browser login; no creds fails'
   let r = await ensureMailAccess({}, stored, () => {}, deps);
   assert.equal(r.accessToken, 'AT'); assert.equal(r.tokens, undefined); assert.equal(refreshed, 1); assert.equal(logged, 0);
 
+  assert.equal(r.via, 'imap');
+  // A Graph token (bought mailboxes): the IMAP refresh fails, the Graph one works — no browser.
+  const scopes = [];
+  const graphOnly = { ...deps, refresh: async (rt, cid, scope) => { scopes.push(scope ?? 'imap'); if (!String(scope).includes('graph')) throw new Error('invalid_scope'); return { accessToken: 'GAT', refreshToken: 'RT', expiresAt: 0 }; } };
+  r = await ensureMailAccess({}, stored, () => {}, graphOnly);
+  assert.equal(r.accessToken, 'GAT'); assert.equal(r.via, 'graph'); assert.equal(logged, 0);
+  // A dead token: an error, never a browser login (the mailbox has a token, it is not opened).
   const dead = { ...deps, refresh: async () => { throw new Error('invalid_grant'); } };
-  r = await ensureMailAccess({}, stored, () => {}, dead);
+  await assert.rejects(ensureMailAccess({}, stored, () => {}, dead), /MAIL_TOKEN_DEAD/);
+  assert.equal(logged, 0);
+  // No token at all: the browser login (with the mail password) is the way.
+  r = await ensureMailAccess({}, { ...stored, refreshToken: null, clientId: null }, () => {}, deps);
   assert.equal(r.accessToken, 'NEW'); assert.equal(r.tokens.refreshToken, 'RT_NEW'); assert.equal(logged, 1);
 
   await assert.rejects(ensureMailAccess({}, { ...stored, refreshToken: null, clientId: null, mailPassword: null }, () => {}, deps), /MAIL_NO_PASSWORD/);
@@ -95,4 +105,15 @@ test('pollTikTokCode returns the newest TikTok code from the inbox', async () =>
   const read = async () => { calls++; return calls < 2 ? [] : [{ headers: 'From: noreply@tiktok.com\r\nSubject: code\r\nDate: Fri, 20 Nov 2026 10:01:00 +0000', body: 'Your code is 445566' }]; };
   const code = await pollTikTokCode('a@hotmail.com', 'AT', since, () => {}, read);
   assert.equal(code, '445566');
+});
+
+test('pollTikTokCode over Microsoft Graph (Junk included) for Graph tokens', async () => {
+  const since = Date.parse('2026-12-02T10:00:00Z');
+  const fetcher = async (url, init) => {
+    assert.match(url, /graph\.microsoft\.com\/v1\.0\/me\/messages/); assert.equal(init.headers.Authorization, 'Bearer GAT');
+    return { ok: true, json: async () => ({ value: [{ subject: '123456 is your verification code', from: { emailAddress: { address: 'register@account.tiktok.com' } }, receivedDateTime: '2026-12-02T10:00:30Z', body: { contentType: 'html', content: '<p>Your code: 123456</p>' } }] }) };
+  };
+  const { readGraphMail } = await import('../dist/maillogin.js');
+  const code = await pollTikTokCode('a@hotmail.com', 'GAT', since, () => {}, undefined, 'graph', t => readGraphMail(t, 10, fetcher));
+  assert.equal(code, '123456');
 });

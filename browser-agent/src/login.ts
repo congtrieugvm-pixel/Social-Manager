@@ -58,6 +58,15 @@ async function firstVisible(locator: Locator): Promise<Locator | null> {
   return null;
 }
 
+/** TikTok's cookie banner (first visit, mostly EU/KR IPs): accept all, like a person would. */
+const ACCEPT_COOKIES = /^\s*(accept all( cookies)?|allow all( cookies)?|chấp nhận tất cả|cho phép tất cả)\s*$/i;
+export async function acceptCookies(page: Page): Promise<boolean> {
+  const button = await firstVisible(page.getByRole('button', { name: ACCEPT_COOKIES }));
+  if (!button) return false;
+  await button.click({ timeout: 3000 }).catch(() => {});
+  return true;
+}
+
 /** The email row of the verify dialog — never the "Email" tab of the login form behind it. */
 async function emailMethod(page: Page): Promise<Locator | null> {
   const masked = await firstVisible(page.getByText(MASKED_EMAIL));
@@ -81,6 +90,7 @@ export async function fillOnce(page: Page, username: string, password: string | 
   check();
   if (!password) return { result: 'no_password' };
   if (new URL(page.url()).hostname !== 'www.tiktok.com') return { result: 'no_form' };
+  await acceptCookies(page).catch(() => false);
   const user = page.locator('input[name="username"]');
   const pass = page.locator('input[type="password"]');
   const submit = page.locator('button[data-e2e="login-button"]');
@@ -357,6 +367,7 @@ interface SignupState {
 }
 /** One step of the sign-up, depending on what the page shows now. */
 async function signupStep(page: Page, s: SignupState) {
+  if (await acceptCookies(page)) return;
   // After "Next": the optional "Create username" step — skip it (TikTok keeps a generated one).
   const skip = await firstVisible(page.getByRole('button', { name: /^\s*(skip|bỏ qua)\s*$/i }));
   if (skip) { await skip.click({ timeout: 5000 }); return; }
@@ -403,7 +414,11 @@ async function signupStep(page: Page, s: SignupState) {
   }
   // The code TikTok emailed: read it and type it.
   if (s.sent() && codeBox && !/^\d{6}$/.test(typed) && s.getMailCode) {
-    const code = await s.getMailCode(s.sent()).catch(() => null);
+    const code = await s.getMailCode(s.sent()).catch((e: unknown) => {
+      if (e instanceof Error && e.message === 'INTERRUPTED') throw e;
+      if (e instanceof Error && e.message === 'MAIL_TOKEN_DEAD') throw new Error('REGISTER:Token OAuth của mail không dùng được (hết hạn hoặc bị thu hồi) — không đọc được mã');
+      return null;
+    });
     s.check();
     if (code && code !== s.typed() && !(await signupCaptcha(page))) {
       await codeBox.click({ timeout: 5000 }); await codeBox.press('Control+a').catch(() => {}); await codeBox.press('Delete').catch(() => {});

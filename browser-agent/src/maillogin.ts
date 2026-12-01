@@ -1,7 +1,7 @@
 import type { BrowserContext, Page } from 'playwright-core';
-import { authorizeUrl, exchangeCode, refreshTokens, pkce, fviaAddress, fviaMessages, fviaBody, MAIL_CLIENT_ID, MAIL_REDIRECT, type MailTokens } from './mailauth.js';
+import { authorizeUrl, exchangeCode, refreshTokens, pkce, fviaAddress, fviaMessages, fviaBody, MAIL_CLIENT_ID, MAIL_REDIRECT, GRAPH_SCOPE, type MailTokens } from './mailauth.js';
 import { readRecentMail, toMail } from './imap.js';
-import { latestCode, codeInMail } from './mailcode.js';
+import { latestCode, codeInMail, type Mail } from './mailcode.js';
 
 // Read the TikTok email verification code for an account whose login has no 2FA.
 // First time: log into the Hotmail mailbox through OAuth (capturing a refresh token to
@@ -12,12 +12,23 @@ export interface CodeResult { code: string | null; tokens?: MailTokens; error?: 
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
-/** Poll the inbox for the newest TikTok code after `since` (ms), up to ~90 s. */
+/** The newest mails of the mailbox through Microsoft Graph (all folders, so Junk counts too). */
+export async function readGraphMail(accessToken: string, count = 10, fetcher: typeof fetch = fetch): Promise<Mail[]> {
+  const url = `https://graph.microsoft.com/v1.0/me/messages?$top=${count}&$orderby=receivedDateTime%20desc&$select=subject,from,receivedDateTime,body`;
+  const res = await fetcher(url, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error(`GRAPH_${res.status}`);
+  const data = await res.json() as { value?: Array<{ subject?: string; from?: { emailAddress?: { address?: string } }; receivedDateTime?: string; body?: { contentType?: string; content?: string } }> };
+  return (data.value ?? []).map(m => ({ from: m.from?.emailAddress?.address, subject: m.subject, receivedAt: m.receivedDateTime,
+    ...(m.body?.contentType === 'html' ? { html: m.body?.content } : { text: m.body?.content }) }));
+}
+
+/** Poll the mailbox for the newest TikTok code after `since` (ms), up to ~90 s — over IMAP, or
+ *  over Microsoft Graph when the mailbox token is a Graph one (`via`). */
 export async function pollTikTokCode(email: string, accessToken: string, since: number, check = () => {},
-    read = readRecentMail): Promise<string | null> {
+    read = readRecentMail, via: 'imap' | 'graph' = 'imap', graph = readGraphMail): Promise<string | null> {
   for (let i = 0; i < 18; i++) {
     check();
-    const mails = (await read(email, accessToken, 8).catch(() => [])).map(toMail);
+    const mails = via === 'graph' ? await graph(accessToken).catch(() => []) : (await read(email, accessToken, 8).catch(() => [])).map(toMail);
     const code = latestCode(mails, { sender: 'tiktok', digits: 6, since: since - 120000 });
     if (code) return code;
     await sleep(5000);
@@ -26,21 +37,24 @@ export async function pollTikTokCode(email: string, accessToken: string, since: 
 }
 
 /**
- * Get a usable access token for the mailbox: redeem the stored refresh token, or, the first
- * time, log in through the browser and capture one. `tokens` is set only when newly captured
- * (so the caller stores the refresh token + client id).
+ * Get a usable access token for the mailbox. With an OAuth refresh token + client id (bought
+ * mailboxes come with them): redeem it — for IMAP, or, when it was issued for Microsoft Graph,
+ * for Graph (`via`) — and NEVER open a browser; a token that works for neither is an error.
+ * Without one: log in through the browser once and capture a token (`tokens` set, to store).
  */
 export async function ensureMailAccess(context: BrowserContext, account: MailAccount, check = () => {},
-    deps: { refresh?: typeof refreshTokens; login?: typeof browserOAuthLogin } = {}): Promise<{ accessToken: string; tokens?: MailTokens }> {
+    deps: { refresh?: typeof refreshTokens; login?: typeof browserOAuthLogin } = {}): Promise<{ accessToken: string; tokens?: MailTokens; via: 'imap' | 'graph' }> {
   const refresh = deps.refresh ?? refreshTokens;
   const login = deps.login ?? browserOAuthLogin;
   if (account.refreshToken && account.clientId) {
-    try { const t = await refresh(account.refreshToken, account.clientId); return { accessToken: t.accessToken }; }
-    catch { /* token dead — fall back to a fresh browser login */ }
+    try { const t = await refresh(account.refreshToken, account.clientId); return { accessToken: t.accessToken, via: 'imap' }; }
+    catch { /* not an IMAP token (or dead): try Graph */ }
+    try { const t = await refresh(account.refreshToken, account.clientId, GRAPH_SCOPE); return { accessToken: t.accessToken, via: 'graph' }; }
+    catch { throw new Error('MAIL_TOKEN_DEAD'); }
   }
   if (!account.mailPassword) throw new Error('MAIL_NO_PASSWORD');
   const tokens = await login(context, account, check);
-  return { accessToken: tokens.accessToken, tokens };
+  return { accessToken: tokens.accessToken, tokens, via: 'imap' };
 }
 
 // ── Browser OAuth sign-in (the fragile, real-credentials part). Microsoft's consumer flow

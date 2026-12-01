@@ -113,7 +113,7 @@ export async function openSession(origin: string, job: Job, operation: Operation
       ? (async (since: number) => {
           const access = await ensureMailAccess(context!, mailAccount, stillRunning);
           if (access.tokens?.refreshToken) { captured.mail = { refreshToken: access.tokens.refreshToken, clientId: mailAccount.clientId ?? MAIL_CLIENT_ID }; mailAccount.refreshToken = access.tokens.refreshToken; }
-          return pollTikTokCode(mailAccount.email, access.accessToken, since, stillRunning);
+          return pollTikTokCode(mailAccount.email, access.accessToken, since, stillRunning, undefined, access.via);
         })
       : undefined;
     const getMailCode = mailCode(() => operation.check());
