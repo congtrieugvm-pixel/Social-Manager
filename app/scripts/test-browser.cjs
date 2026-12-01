@@ -457,6 +457,12 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     assert.equal(s.parseMailLine('Me.One@Hotmail.com|pa:ss w').email, 'me.one@hotmail.com');
     assert.equal(s.parseMailLine('a@b.co----secret').mailPassword, 'secret');
     assert.equal(s.parseMailLine('solo@outlook.com').mailPassword, '');
+    // OAuth mailboxes: token and client id recognised by shape, in either order.
+    const token = 'M.C512_BAY.0.U.-Cg' + 'x'.repeat(120) + '*!abc$';
+    for (const line of [`o1@hotmail.com|pw1|${token}|9E5F94BC-E8A4-4E73-B8BE-63364C29D753`, `o1@hotmail.com|pw1|9e5f94bc-e8a4-4e73-b8be-63364c29d753|${token}`]) {
+      const p = s.parseMailLine(line);
+      assert.deepEqual(p, { email: 'o1@hotmail.com', mailPassword: 'pw1', refreshToken: token, clientId: '9e5f94bc-e8a4-4e73-b8be-63364c29d753' });
+    }
     await assert.rejects(s.createRegistrations(1, { lines: 'not-an-email' }), e => /Dòng 1/.test(e.message));
     // An old agent can't register: the accounts are still saved, the reason is returned.
     const early = await s.createRegistrations(1, { lines: 'reg1@hotmail.com|mp1\nreg2@outlook.com:mp2', deviceId: device.id });
@@ -466,7 +472,7 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     await assert.rejects(s.createRegistrations(1, { lines: 'REG1@hotmail.com' }), e => e.status === 409, 'no duplicate account');
     await s.sync(device, { runId: 'reg', version: '1.0.30', capacity: 0 });
     device = await s.authenticateDevice(req(enrolled.token));
-    const res = await s.createRegistrations(1, { lines: 'reg3@hotmail.com|mp3', deviceId: device.id });
+    const res = await s.createRegistrations(1, { lines: `reg3@hotmail.com|mp3|${token}`, deviceId: device.id });
     assert.equal(res.opened, 1);
     const reg3 = row('accounts').find(a => a.username === 'reg3@hotmail.com');
     let sync = await s.sync(device, { runId: 'reg', capacity: 2, slots: 3 });
@@ -474,6 +480,8 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     assert.ok(handed, 'a register job needs and gets a window');
     const claim = await s.claim(device, handed.id);
     assert.equal(claim.register, true); assert.equal(claim.email, 'reg3@hotmail.com'); assert.equal(claim.mailPassword, 'mp3');
+    assert.equal(claim.mailRefreshToken, token, 'the agent gets the OAuth token to read the code');
+    assert.equal(claim.mailClientId, '9e5f94bc-e8a4-4e73-b8be-63364c29d753', 'default Outlook client when the line has none');
     assert.ok(claim.password && claim.password.length >= 8 && /[!@#$%]/.test(claim.password) && /\d/.test(claim.password));
     assert.ok(claim.profileId, 'a fresh browser profile');
     assert.equal(row('browser_registrations').find(r => r.account_id === reg3.id).state, 'opened');

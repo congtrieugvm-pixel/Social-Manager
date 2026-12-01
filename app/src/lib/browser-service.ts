@@ -306,9 +306,25 @@ function newTikTokPassword() {
   return chars.join('');
 }
 const maskEmail = (email: string) => { const [user, host] = email.split('@'); return `${user.slice(0, 3)}${user.length > 3 ? '***' : ''}@${host}`; };
-/** One mailbox per line: "email|mail password" (also ":", ";", tab, "----", space), or just the email. */
-export function parseMailLine(line: string): { email: string; mailPassword: string } {
+/** One mailbox per line: "email|mail password" (also ":", ";", tab, "----", space), or just the email.
+ *  With OAuth: "email|password|refresh_token|client_id" — fields after the email are recognised by
+ *  shape (a GUID = client id, a very long token = refresh token, the rest = the password), so the
+ *  order of the last ones doesn't matter. The agent then reads TikTok's code with the token. */
+export function parseMailLine(line: string): { email: string; mailPassword: string; refreshToken?: string; clientId?: string } {
   const text = line.trim();
+  if (text.includes('|') && text.split('|').length > 2) {
+    const [first, ...rest] = text.split('|').map(s => s.trim());
+    const email = first.toLowerCase();
+    if (!/^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(email)) fail('Email không hợp lệ');
+    const out: { email: string; mailPassword: string; refreshToken?: string; clientId?: string } = { email, mailPassword: '' };
+    for (const field of rest.filter(Boolean)) {
+      if (!out.clientId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(field)) out.clientId = field.toLowerCase();
+      else if (!out.refreshToken && field.length >= 80 && !/\s/.test(field)) out.refreshToken = field;
+      else if (!out.mailPassword) out.mailPassword = field;
+    }
+    if (out.refreshToken && out.refreshToken.length > 4096) fail('Refresh token quá dài');
+    return out;
+  }
   const sep = text.match(/\||:|;|,|\t|-{2,}|\s/); // the first separator (an email has none of these)
   const email = (sep ? text.slice(0, sep.index) : text).toLowerCase();
   if (!/^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(email)) fail('Email không hợp lệ');
@@ -337,6 +353,8 @@ export async function createRegistrations(owner: number, b: Record<string, unkno
   for (const p of parsed) rows.push({
     ownerUserId: owner, username: p.email, groupId, browserProxyMode: 'inherit',
     encEmail: await encrypt(p.email), encEmailPassword: p.mailPassword ? await encrypt(p.mailPassword) : null,
+    // Mailbox OAuth (refresh token + client id): the agent reads TikTok's emailed code with it.
+    encMailToken: p.refreshToken ? await encrypt(p.refreshToken) : null, mailClientId: p.refreshToken ? p.clientId ?? '9e5f94bc-e8a4-4e73-b8be-63364c29d753' : null, // the agent's default Outlook client
     encPassword: await encrypt(newTikTokPassword()), note: 'Đăng ký qua Social Manager',
   });
   const created: Array<{ id: number; username: string }> = [];

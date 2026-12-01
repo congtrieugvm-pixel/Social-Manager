@@ -356,9 +356,9 @@ export default function BrowserManager() {
         <div className={styles.sectionHeading}><div><h2>Đăng ký tài khoản TikTok</h2>
           <p>Mỗi email mở một trình duyệt mới (nằm trong Browser Manager) ở trang đăng ký bằng email: email và mật khẩu đã điền sẵn, mã TikTok gửi về hộp thư được tự điền. <b>Bạn chọn ngày sinh, giải captcha và bấm Đăng ký.</b> Xong là tài khoản tự lưu vào danh sách với @username thật, trình duyệt giữ đăng nhập.</p></div></div>
         <div className={styles.form}>
-          <label className={styles.wide}>Email (mỗi dòng một hộp thư: <code>email|mật khẩu mail</code>, tối đa 20)
-            <textarea rows={5} value={regLines} onChange={event => setRegLines(event.target.value)} placeholder={'abc@hotmail.com|matkhaumail\nxyz@outlook.com|matkhaumail'} /></label>
-          <small className={styles.hint}>Mật khẩu mail dùng để đọc mã xác minh TikTok gửi về (Hotmail/Outlook). Mật khẩu TikTok được tạo ngẫu nhiên và lưu mã hóa cùng tài khoản.</small>
+          <label className={styles.wide}>Email (mỗi dòng một hộp thư: <code>email|mật khẩu|refresh_token|client_id</code> hoặc <code>email|mật khẩu</code>, tối đa 20)
+            <textarea rows={5} value={regLines} onChange={event => setRegLines(event.target.value)} placeholder={'abc@hotmail.com|matkhau|M.C5xx_BAY.0.U.-Cg…|9e5f94bc-e8a4-4e73-b8be-63364c29d753\nxyz@outlook.com|matkhau'} /></label>
+          <small className={styles.hint}>Mail có OAuth (refresh token + client id) thì mã TikTok gửi về được tự lấy qua OAuth, không cần mở hộp thư; thứ tự token/client id không quan trọng. Không có token thì dùng mật khẩu mail. Mật khẩu TikTok được tạo ngẫu nhiên và lưu mã hóa cùng tài khoản.</small>
           <label>Nhóm tài khoản<select value={regGroup} onChange={event => setRegGroup(event.target.value)}><option value="">Không nhóm</option>{data?.groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
           <label>Proxy<select value={regProxyGroup} onChange={event => setRegProxyGroup(event.target.value)}><option value="">Theo nhóm tài khoản</option>{proxyGroups.filter(g => g.name).map(g => <option key={g.name} value={g.name}>Chia đều nhóm proxy {g.name} ({g.list.filter(p => p.enabled).length})</option>)}</select></label>
           <div className={styles.row}>
