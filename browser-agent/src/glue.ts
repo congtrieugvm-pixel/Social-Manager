@@ -85,7 +85,8 @@ public static class SmGlue {
 
   static void Tick() {
     string[] want; int c, sd; bool en, rz, d;
-    lock (gate) { want = ids; c = cols; sd = side; en = on; rz = raiseReq; raiseReq = false; d = dirty; dirty = false; }
+    // A "show" request stays pending until the board exists (it may still be starting up).
+    lock (gate) { want = ids; c = cols; sd = side; en = on; rz = raiseReq; d = dirty; dirty = false; }
     if (!en || want.Length == 0) { ReleaseAll(); return; }
     var now = DateTime.UtcNow;
     bool missing = false;
@@ -96,12 +97,13 @@ public static class SmGlue {
       if ((now - lastBoardFind).TotalSeconds > 1.5) { board = FindBoard(); lastBoardFind = now; }
     }
     if (board == IntPtr.Zero) { ReleaseAll(); return; }
+    if (rz) lock (gate) raiseReq = false;
     var list = new List<IntPtr>();
     foreach (var id in want) { IntPtr h; if (wins.TryGetValue(id, out h) && IsWindow(h) && !list.Contains(h)) list.Add(h); }
     foreach (var h in new List<IntPtr>(untabbed)) if (!list.Contains(h)) Release(h);
     if (list.Count == 0) return;
-    // A feature starting while the board is minimized brings the board back (without the focus).
-    if (rz && IsIconic(board)) ShowWindow(board, 4);
+    // A feature starting while the board is minimized (or it was launched minimized) brings it back, full size.
+    if (rz && IsIconic(board)) ShowWindow(board, 3);
     // Board minimized: the browsers are minimized with it (never hidden: a hidden window is hard to
     // find again), and come back with it.
     if (IsIconic(board)) { foreach (var h in list) if (!IsIconic(h)) ShowWindow(h, 7); hidden = true; return; }

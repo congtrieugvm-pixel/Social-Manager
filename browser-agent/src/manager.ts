@@ -190,7 +190,12 @@ const edgePath = () => [process.env['ProgramFiles(x86)'], process.env.ProgramFil
 function launchBoard(url: string, size: string) {
   const edge = edgePath();
   if (!edge) return false;
-  spawn(edge, [`--app=${url}`, `--window-size=${size}`, '--window-position=0,0', `--user-data-dir=${BOARD_DIR}`, '--no-first-run', '--start-maximized', '--disable-features=Translate,msTranslate,msEdgeTranslate'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+  const args = [`--app=${url}`, `--window-size=${size}`, '--window-position=0,0', `--user-data-dir=${BOARD_DIR}`, '--no-first-run', '--start-maximized', '--disable-features=Translate,msTranslate,msEdgeTranslate'];
+  // The agent runs hidden (autostart), and a window started straight from it inherits that and
+  // opens MINIMIZED. Start-Process sets the show state explicitly: the board opens maximized.
+  const quote = (s: string) => `'${s.replace(/'/g, "''")}'`;
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Start-Process -FilePath ${quote(edge)} -WindowStyle Maximized -ArgumentList ${args.map(a => quote(`"${a}"`)).join(',')}`],
+    { windowsHide: true, timeout: 20000 }, () => {});
   return true;
 }
 /** Open the board (maximized: its stage holds the browsers) if it isn't open when a browser feature
