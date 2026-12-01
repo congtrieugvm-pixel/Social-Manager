@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isIP } from 'node:net';
 import { root, siteKey, saveJson } from './storage.js';
-import { navigateAccount, observe, signedInHandle, watchVerification, type LoginOutcome } from './login.js';
+import { navigateAccount, observe, registerAccount, signedInHandle, watchVerification, type LoginOutcome } from './login.js';
 import { personaFor, type Persona } from './human.js';
 import { ensureMailAccess, pollTikTokCode } from './maillogin.js';
 import { MAIL_CLIENT_ID } from './mailauth.js';
@@ -14,7 +14,7 @@ export const BROWSER_BUILD = 'official/158.0.1-beta.41';
 /** Every browser window runs in English, whatever country its proxy is in. */
 export const TIKTOK_LOCALE = 'en-US';
 export interface MailLogin { email?: string; mailPassword?: string | null; recoveryEmail?: string | null; mailRefreshToken?: string | null; mailClientId?: string | null }
-export interface Job extends MailLogin { id: string; kind: string; ownerId: number; expiresAt: number; accountId?: number; profileId?: string; username?: string; password?: string | null; twofa?: string | null; autofill?: boolean; folder?: string; caption?: string; proxy?: { server: string; username?: string; password?: string } | null; reuse?: boolean; durationMs?: number; likeRate?: number; scheduleAt?: number; scheduleAts?: Array<number | null>; deleteAfter?: boolean; shared?: boolean; auto?: boolean }
+export interface Job extends MailLogin { id: string; kind: string; ownerId: number; expiresAt: number; accountId?: number; profileId?: string; username?: string; password?: string | null; twofa?: string | null; autofill?: boolean; register?: boolean; folder?: string; caption?: string; proxy?: { server: string; username?: string; password?: string } | null; reuse?: boolean; durationMs?: number; likeRate?: number; scheduleAt?: number; scheduleAts?: Array<number | null>; deleteAfter?: boolean; shared?: boolean; auto?: boolean }
 /** A mailbox OAuth token captured during this login, to be stored on the account. */
 export interface MailCapture { refreshToken: string; clientId: string }
 export interface Report { jobId: string; profileId?: string; status?: string; done?: boolean; ip?: string; latency?: number; error?: string; mail?: MailCapture; twofaSecret?: string; hide?: { changed: number; skipped: number; scanned: number; message: string; status?: string; errorCode?: string }; feed?: { watched: number; liked: number; message: string; status?: string; errorCode?: string }; post?: { posted: number; total: number; error?: string; video?: number; step?: string; upload?: number }; handle?: string; login?: string }
@@ -117,7 +117,9 @@ export async function openSession(origin: string, job: Job, operation: Operation
         })
       : undefined;
     const getMailCode = mailCode(() => operation.check());
-    const login = await navigateAccount(page, hasSession, job.username!, job.password ?? null, !!job.autofill, () => operation.check(), job.twofa ?? null, getMailCode, job.email ?? null);
+    // "Đăng ký tài khoản": a fresh profile on TikTok's sign-up form instead of a login.
+    const registered = job.register ? await registerAccount(page, job.email ?? null, job.password ?? null, () => operation.check(), getMailCode) : null;
+    const login: LoginOutcome = registered ?? await navigateAccount(page, hasSession, job.username!, job.password ?? null, !!job.autofill, () => operation.check(), job.twofa ?? null, getMailCode, job.email ?? null);
     operation.check();
     if (closed) throw new Error('INTERRUPTED');
     // TikTok says the saved password is wrong (for the username and the email): this window can't
@@ -127,7 +129,9 @@ export async function openSession(origin: string, job: Job, operation: Operation
     // than the one saved (stale handle; the login went through the email), the saved one is wrong:
     // adopt the real handle so the identity checks pass, and report it so the web updates it.
     let handle: string | undefined;
-    if (login.result === 'submitted') {
+    // A new account: its real @handle replaces the email it was saved under (reported to the web).
+    if (registered?.handle) { handle = registered.handle; job.username = registered.handle; }
+    else if (login.result === 'submitted') {
       const real = await signedInHandle(page, 20000).catch(() => null);
       if (real && real.toLowerCase() !== job.username!.replace(/^@/, '').toLowerCase()) { handle = real; job.username = real; }
     }

@@ -302,6 +302,43 @@ export function watchVerification(context: BrowserContext, twofa: string | null,
   return () => { stopped = true; clearInterval(timer); };
 }
 
+/** TikTok's sign-up form, the email way. */
+export const SIGNUP_URL = inEnglish('https://www.tiktok.com/signup/phone-or-email/email');
+const onSignupPage = (page: Page) => { try { return new URL(page.url()).pathname.startsWith('/signup'); } catch { return false; } };
+/** "Đăng ký tài khoản" (the user signs up; this prepares and fills the repetitive parts): open the
+ *  email sign-up form, fill the email and the new password, and type the code TikTok emails (read
+ *  from the mailbox) when its box shows. The user picks the birthday, solves the CAPTCHA and presses
+ *  the buttons. Done when TikTok shows a signed-in @handle (after "Sign up" and the optional
+ *  username step); gives up after `waitMs` with the window left open. */
+export async function registerAccount(page: Page, email: string | null, password: string | null, check = () => {}, getMailCode?: MailCodeResolver, waitMs = 30 * 60_000, everyMs = 2000): Promise<LoginOutcome & { handle?: string }> {
+  await page.goto(SIGNUP_URL, { timeout: 45000, waitUntil: 'domcontentloaded' }).catch(() => {});
+  check();
+  const stopCodes = watchVerification(page.context(), null, getMailCode);
+  try {
+    const end = Date.now() + waitMs;
+    let filled = false;
+    while (Date.now() < end) {
+      check();
+      // Fill once the form is there (it can render late), and again if TikTok re-rendered it empty.
+      if (onSignupPage(page) && (!filled || !(await page.locator('input[type="password"]').first().inputValue({ timeout: 500 }).catch(() => 'x')))) filled = await fillSignup(page, email, password).catch(() => false);
+      const href = await page.locator('[data-e2e="profile-icon"] a[href^="/@"], a[data-e2e="profile-icon"][href^="/@"], a[data-e2e="nav-profile"][href^="/@"]').first().getAttribute('href', { timeout: 800 }).catch(() => null);
+      const handle = href?.match(/^\/@([^/?#]+)/)?.[1];
+      if (handle) return { result: 'submitted', handle: decodeURIComponent(handle) };
+      await sleep(everyMs);
+    }
+    return { result: 'pending', error: 'Chưa hoàn tất đăng ký (cửa sổ vẫn mở — đăng ký xong thì mở lại để lưu)' };
+  } finally { stopCodes(); }
+}
+/** Fill the sign-up form's email and password (each only if empty). True once both were found. */
+async function fillSignup(page: Page, email: string | null, password: string | null): Promise<boolean> {
+  const mail = await firstVisible(page.locator('input[name="email"], input[type="email"], input[placeholder*="email" i]'));
+  const pass = await firstVisible(page.locator('input[type="password"]'));
+  if (!mail || !pass) return false;
+  if (email && !(await mail.inputValue().catch(() => ''))) await mail.fill(email);
+  if (password && !(await pass.inputValue().catch(() => ''))) await pass.fill(password);
+  return true;
+}
+
 /** The @handle TikTok shows as signed in (nav profile link), or null if none within `ms`. */
 export async function signedInHandle(page: Page, ms: number): Promise<string | null> {
   const end = Date.now() + ms;

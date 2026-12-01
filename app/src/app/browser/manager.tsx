@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Monitor, Shield, Play, Send, Users, History, Search, RefreshCw, FolderOpen, Plus, X, CheckCircle2, AlertCircle, EyeOff, AppWindow } from 'lucide-react';
+import { Monitor, Shield, Play, Send, Users, History, Search, RefreshCw, FolderOpen, Plus, X, CheckCircle2, AlertCircle, EyeOff, AppWindow, UserPlus } from 'lucide-react';
 import { confirmDialog } from '@/app/_components/notify';
 import { postJson, safeJson } from '@/lib/req-body';
 import type { dashboard } from '@/lib/browser-service';
@@ -10,11 +10,12 @@ import WindowsPanel from './windows-panel';
 
 type Data = Awaited<ReturnType<typeof dashboard>>;
 type Account = Data['accounts'][number];
-type Section = 'windows' | 'accounts' | 'posting' | 'proxies' | 'devices' | 'activity';
+type Section = 'windows' | 'accounts' | 'posting' | 'register' | 'proxies' | 'devices' | 'activity';
 const sections = [
   { id: 'windows', label: 'Trình duyệt', icon: AppWindow },
   { id: 'accounts', label: 'Proxy tài khoản', icon: Users },
   { id: 'posting', label: 'Đăng bài', icon: Send },
+  { id: 'register', label: 'Đăng ký tài khoản', icon: UserPlus },
   { id: 'proxies', label: 'Proxy', icon: Shield },
   { id: 'devices', label: 'Máy Windows', icon: Monitor },
   { id: 'activity', label: 'Lịch sử', icon: History },
@@ -48,6 +49,7 @@ export default function BrowserManager() {
   const [query, setQuery] = useState(''); const [filter, setFilter] = useState('');
   const [selected, setSelected] = useState<number[]>([]); const [deviceId, setDeviceId] = useState('');
   const autofill = true; const [mode, setMode] = useState('inherit'); const [proxyId, setProxyId] = useState(''); const [spreadGroup, setSpreadGroup] = useState(''); const [pickedProxies, setPickedProxies] = useState<number[]>([]); const [groupTarget, setGroupTarget] = useState('');
+  const [regLines, setRegLines] = useState(''); const [regGroup, setRegGroup] = useState(''); const [regProxyGroup, setRegProxyGroup] = useState('');
   const [editing, setEditing] = useState(false); const [proxy, setProxy] = useState(blankProxy);
   const [postFolder, setPostFolder] = useState('');
   const [postCaption, setPostCaption] = useState('');
@@ -117,17 +119,19 @@ export default function BrowserManager() {
     setBusy(true); setError(''); setMessage('');
     try {
       const res = await postJson('/api/browser/' + route, body);
-      const value = await safeJson<{ code?: string; expiresAt?: number; added?: number; grouped?: number; groupName?: string | null; assigned?: number; proxies?: number; split?: { name: string; accounts: number }[]; results?: { id: number; ok: boolean; error?: string }[] }>(res);
+      const value = await safeJson<{ code?: string; expiresAt?: number; added?: number; created?: number; opened?: number; openError?: string; grouped?: number; groupName?: string | null; assigned?: number; proxies?: number; split?: { name: string; accounts: number }[]; results?: { id: number; ok: boolean; error?: string }[] }>(res);
       if (!res.ok || value.error) throw new Error(value.error || 'Thao tác thất bại');
       const failed = value.results?.filter(r => !r.ok) ?? [];
       if (failed.length) setError(failed.map(r => `#${r.id}: ${r.error}`).join(' · '));
       else setMessage(route === 'jobs' ? 'Đã gửi lệnh. Máy đang rảnh có thể mất 15 giây để nhận.'
+        : route === 'registrations/create' ? `Đã tạo ${value.created} tài khoản chờ đăng ký${value.opened ? `, đang mở ${value.opened} trình duyệt đăng ký trong Browser Manager` : ''}.${value.openError ? ' ' + value.openError : ''}`
         : value.added ? `Đã thêm ${value.added} proxy.`
         : route === 'proxies/group' ? (value.groupName ? `Đã đưa ${value.grouped} proxy vào nhóm “${value.groupName}”.` : `Đã bỏ ${value.grouped} proxy khỏi nhóm.`)
         : route === 'proxies/distribute' ? `Đã chia ${value.assigned} tài khoản cho ${value.proxies} proxy: ${(value.split ?? []).filter(s => s.accounts).map(s => `${s.name} (${s.accounts})`).join(', ')}. Áp dụng từ lần mở trình duyệt tới.`
         : 'Đã lưu thay đổi.');
       if (route === 'proxies/save') { setEditing(false); setProxy(blankProxy); }
       if (route === 'proxies/group') { setPickedProxies([]); setGroupTarget(''); }
+      if (route === 'registrations/create') setRegLines('');
       await refresh();
     } catch (e) { setError(e instanceof Error ? e.message : 'Không thể thực hiện'); }
     finally { setBusy(false); }
@@ -344,6 +348,34 @@ export default function BrowserManager() {
           return <tr key={account.id}><td data-label="Tài khoản"><b>@{account.username}</b></td><td data-label="Thư mục" className={styles.path}>{config?.folder ?? 'Chưa gán'}</td><td data-label="Máy Windows">{data?.devices.find(device => device.id === config?.deviceId)?.name ?? '—'}</td><td data-label="Trạng thái"><Badge tone={state.tone}>{state.text}</Badge></td></tr>;
         })}</tbody></table></div>
         {!selected.length && <div className={styles.empty}><Users size={28} /><b>Chưa chọn tài khoản</b><button className="btn" onClick={() => setSection('accounts')}>Chọn tài khoản TikTok</button></div>}
+      </section>
+    </div>
+
+    <div hidden={section !== 'register'}>
+      <section className={styles.panel}>
+        <div className={styles.sectionHeading}><div><h2>Đăng ký tài khoản TikTok</h2>
+          <p>Mỗi email mở một trình duyệt mới (nằm trong Browser Manager) ở trang đăng ký bằng email: email và mật khẩu đã điền sẵn, mã TikTok gửi về hộp thư được tự điền. <b>Bạn chọn ngày sinh, giải captcha và bấm Đăng ký.</b> Xong là tài khoản tự lưu vào danh sách với @username thật, trình duyệt giữ đăng nhập.</p></div></div>
+        <div className={styles.form}>
+          <label className={styles.wide}>Email (mỗi dòng một hộp thư: <code>email|mật khẩu mail</code>, tối đa 20)
+            <textarea rows={5} value={regLines} onChange={event => setRegLines(event.target.value)} placeholder={'abc@hotmail.com|matkhaumail\nxyz@outlook.com|matkhaumail'} /></label>
+          <small className={styles.hint}>Mật khẩu mail dùng để đọc mã xác minh TikTok gửi về (Hotmail/Outlook). Mật khẩu TikTok được tạo ngẫu nhiên và lưu mã hóa cùng tài khoản.</small>
+          <label>Nhóm tài khoản<select value={regGroup} onChange={event => setRegGroup(event.target.value)}><option value="">Không nhóm</option>{data?.groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>
+          <label>Proxy<select value={regProxyGroup} onChange={event => setRegProxyGroup(event.target.value)}><option value="">Theo nhóm tài khoản</option>{proxyGroups.filter(g => g.name).map(g => <option key={g.name} value={g.name}>Chia đều nhóm proxy {g.name} ({g.list.filter(p => p.enabled).length})</option>)}</select></label>
+          <div className={styles.row}>
+            <button className="btn btn-primary" disabled={busy || !regLines.trim()} onClick={() => void act('registrations/create', { lines: regLines, groupId: regGroup ? Number(regGroup) : null, proxyGroup: regProxyGroup || null, deviceId: selectedDevice?.id ?? null })}><UserPlus size={16} />Tạo &amp; mở đăng ký</button>
+            {!selectedDevice && <small className={styles.hint}>Chưa chọn máy Windows online: tài khoản vẫn được tạo, bấm “Mở đăng ký” sau.</small>}
+          </div>
+        </div>
+        <div className={styles.table}><table><thead><tr><th>Email</th><th>Tài khoản</th><th>Trạng thái</th><th><span className={styles.srOnly}>Thao tác</span></th></tr></thead><tbody>
+          {data?.registrations.map(r => <tr key={r.accountId}>
+            <td>{r.email}<small>{new Date(r.createdAt * 1000).toLocaleString('vi-VN')}</small></td>
+            <td><b>@{r.username}</b></td>
+            <td><Badge tone={r.state === 'done' ? 'good' : r.state === 'opened' ? 'warn' : 'neutral'}>{r.state === 'done' ? 'Đã đăng ký' : r.state === 'opened' ? 'Đang đăng ký — chờ bạn trong trình duyệt' : 'Chờ mở'}</Badge>
+              {r.state === 'done' && r.doneAt && <small>{new Date(r.doneAt * 1000).toLocaleString('vi-VN')}</small>}</td>
+            <td>{r.state !== 'done' && <button className="btn" disabled={busy || !selectedDevice} onClick={() => void act('jobs', { kind: 'register', ids: [r.accountId], deviceId })}>Mở đăng ký</button>}</td>
+          </tr>)}
+        </tbody></table></div>
+        {data && !data.registrations.length && <div className={styles.empty}><UserPlus size={28} /><b>Chưa có tài khoản đăng ký</b><span>Dán danh sách email ở trên để bắt đầu.</span></div>}
       </section>
     </div>
 

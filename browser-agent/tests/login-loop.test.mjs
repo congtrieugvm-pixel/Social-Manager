@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loginUntilDone, watchVerification } from '../dist/login.js';
+import { loginUntilDone, watchVerification, registerAccount, SIGNUP_URL } from '../dist/login.js';
 import { base32, totp } from '../dist/totp.js';
 
 const LOGIN = 'https://www.tiktok.com/login/phone-or-email/email';
@@ -94,4 +94,31 @@ test('the 2-step code is typed by itself whenever its box shows up — once per 
   assert.equal(typed.length, 0);
   // No 2FA key and no mailbox: nothing to type.
   assert.equal(typeof watchVerification({ pages: () => [page] }, null), 'function');
+});
+
+test('sign-up: fills the email and the new password, finishes when TikTok shows the new @handle', async () => {
+  const state = { url: '', email: '', password: '', polls: 0 };
+  const input = kind => ({
+    isVisible: async () => true,
+    inputValue: async () => state[kind],
+    fill: async v => { state[kind] = v; },
+  });
+  const page = {
+    url: () => state.url,
+    goto: async u => { state.url = u; },
+    context: () => ({ pages: () => [] }),
+    locator: s => {
+      if (s.includes('profile-icon')) return { first: () => ({ getAttribute: async () => (++state.polls > 3 ? '/@new.creator_1' : null) }) };
+      const kind = s.includes('password') ? 'password' : 'email';
+      return { all: async () => [input(kind)], first: () => ({ inputValue: async () => state[kind] }) };
+    },
+  };
+  const out = await registerAccount(page, 'me@hotmail.com', 'Secr3t!pass', () => {}, undefined, 10_000, 5);
+  assert.equal(state.url, SIGNUP_URL); assert.ok(SIGNUP_URL.includes('/signup/') && SIGNUP_URL.includes('lang=en'));
+  assert.equal(state.email, 'me@hotmail.com'); assert.equal(state.password, 'Secr3t!pass');
+  assert.deepEqual(out, { result: 'submitted', handle: 'new.creator_1' });
+  // Not finished in time: pending (window left open). A closed window stops it.
+  state.polls = -1e9;
+  assert.equal((await registerAccount(page, 'me@hotmail.com', 'x', () => {}, undefined, 30, 5)).result, 'pending');
+  await assert.rejects(registerAccount(page, 'me@hotmail.com', 'x', () => { throw new Error('INTERRUPTED'); }, undefined, 1000, 5), /INTERRUPTED/);
 });

@@ -3,4 +3,4 @@
  *  as soon as it claims it — the allowed list from the last sync predates the claim, and a job whose
  *  profile is "not allowed" stops at its first check (INTERRUPTED). */
 export const opensOwnWindow = (job: { kind: string; reuse?: boolean }) =>
-  job.kind === 'open' || (['hide', 'feed', 'post'].includes(job.kind) && !job.reuse);
+  job.kind === 'open' || job.kind === 'register' || (['hide', 'feed', 'post'].includes(job.kind) && !job.reuse);

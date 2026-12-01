@@ -32,6 +32,7 @@ async function handle(req: Request, ctx: { params: Promise<{ path: string[] }> }
     if (route === "scenarios" && req.method === "GET") return reply(await service.listScenarios(owner));
     if (req.method !== "POST") service.fail("Phương thức không hỗ trợ", 405);
     if (route === "proxies/save") return reply(await service.saveProxy(owner, b));
+    if (route === "registrations/create") return reply(await service.createRegistrations(owner, b));
     if (route === "proxies/group") return reply(await service.setProxyGroup(owner, b));
     if (route === "proxies/distribute") return reply(await service.distributeProxies(owner, b));
     if (route === "proxies/delete") return reply(await service.deleteProxy(owner, service.id(b.id)));

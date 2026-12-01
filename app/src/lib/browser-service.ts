@@ -3,7 +3,7 @@ import { db } from "./db";
 import { accounts, groups, appUsers, browserProxies as proxies, browserDevices as devices, browserPairings as pairings, browserProfiles as profiles, browserJobs as jobs, browserProxyChecks as checks } from "./db/schema";
 import { encrypt, decrypt } from "./crypto";
 import { AuthError, findUserByUsername, verifyPassword } from "./auth";
-import { browserLoginAttempts, browserPosting, postScenarios } from './db/browser-schema';
+import { browserLoginAttempts, browserPosting, postScenarios, browserRegistrations as registrations } from './db/browser-schema';
 import { previewFiles } from './browser-preview';
 
 export const now = () => Math.floor(Date.now() / 1000);
@@ -141,10 +141,11 @@ export async function dashboard(owner: number, search: string, selected: number[
     db.select().from(checks).where(eq(checks.ownerUserId, owner)).orderBy(desc(checks.checkedAt)).limit(100),
   ]);
   const posting = await db.select().from(browserPosting).where(eq(browserPosting.ownerUserId, owner));
+  const regs = await listRegistrations(owner);
   // Every browser profile with its TikTok username, for the window manager (not limited by the account filter).
   const windows = await db.select({ accountId: profiles.accountId, username: accounts.username, groupId: accounts.groupId }).from(profiles)
     .innerJoin(accounts, and(eq(accounts.id, profiles.accountId), eq(accounts.ownerUserId, owner))).where(eq(profiles.ownerUserId, owner));
-  return { owner, now: now(), accounts: accountRows, proxies: ps, devices: ds, groups: gs, profiles: fs, jobs: js, checks: cs, posting, windows, maxWindowsLimit: MAX_WINDOWS };
+  return { owner, now: now(), accounts: accountRows, proxies: ps, devices: ds, groups: gs, profiles: fs, jobs: js, checks: cs, posting, windows, registrations: regs, maxWindowsLimit: MAX_WINDOWS };
 }
 /** Light snapshot for the TikTok accounts table: machines, window status per account, recent jobs. */
 export async function browserState(owner: number) {
@@ -156,7 +157,7 @@ export async function browserState(owner: number) {
       .leftJoin(accounts, and(eq(accounts.id, profiles.accountId), eq(accounts.ownerUserId, owner))).where(eq(profiles.ownerUserId, owner)),
     db.select({ id: jobs.id, kind: jobs.kind, accountId: jobs.accountId, state: jobs.state, error: jobs.error, result: jobs.result, createdAt: jobs.createdAt, deviceId: jobs.deviceId, username: accounts.username })
       .from(jobs).leftJoin(accounts, and(eq(accounts.id, jobs.accountId), eq(accounts.ownerUserId, owner)))
-      .where(and(eq(jobs.ownerUserId, owner), gt(jobs.createdAt, now() - 86400), inArray(jobs.kind, ['open', 'close', 'hide', 'feed'])))
+      .where(and(eq(jobs.ownerUserId, owner), gt(jobs.createdAt, now() - 86400), inArray(jobs.kind, ['open', 'close', 'hide', 'feed', 'register'])))
       .orderBy(desc(jobs.createdAt)).limit(300),
   ]);
   const ps = await db.select({ id: proxies.id, name: proxies.name, enabled: proxies.enabled, groupName: proxies.groupName }).from(proxies).where(eq(proxies.ownerUserId, owner)).orderBy(asc(proxies.name));
@@ -297,6 +298,72 @@ async function importProxies(owner: number, lines: string[], name: string, group
   for (let i = 0; i < rows.length; i += 10) await db.insert(proxies).values(rows.slice(i, i + 10));
   return { ok: true, added: rows.length };
 }
+/** A password TikTok accepts (8–20 chars with letters, numbers and a special character). */
+function newTikTokPassword() {
+  const pick = (set: string, n: number) => Array.from(crypto.getRandomValues(new Uint32Array(n)), v => set[v % set.length]).join('');
+  const chars = (pick('ABCDEFGHJKLMNPQRSTUVWXYZ', 2) + pick('abcdefghijkmnopqrstuvwxyz', 6) + pick('23456789', 3) + pick('!@#$%', 1)).split('');
+  for (let i = chars.length - 1; i > 0; i--) { const j = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1); [chars[i], chars[j]] = [chars[j], chars[i]]; }
+  return chars.join('');
+}
+const maskEmail = (email: string) => { const [user, host] = email.split('@'); return `${user.slice(0, 3)}${user.length > 3 ? '***' : ''}@${host}`; };
+/** One mailbox per line: "email|mail password" (also ":", ";", tab, "----", space), or just the email. */
+export function parseMailLine(line: string): { email: string; mailPassword: string } {
+  const text = line.trim();
+  const sep = text.match(/\||:|;|,|\t|-{2,}|\s/); // the first separator (an email has none of these)
+  const email = (sep ? text.slice(0, sep.index) : text).toLowerCase();
+  if (!/^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(email)) fail('Email không hợp lệ');
+  return { email, mailPassword: sep ? text.slice(sep.index! + sep[0].length).trim() : '' };
+}
+/** "Đăng ký tài khoản": for each mailbox, create the account now (named after the email until
+ *  TikTok shows the real @handle; a random TikTok password, stored encrypted like every account
+ *  secret), optionally spread a proxy group over them, and open a registration window for each on
+ *  the chosen Windows machine — the user picks the birthday, solves the CAPTCHA and presses
+ *  "Sign up"; the agent fills the email/password and the emailed code. ≤ 20 mailboxes per call. */
+export async function createRegistrations(owner: number, b: Record<string, unknown>) {
+  const lines = typeof b.lines === 'string' ? b.lines.split(/\r?\n/).map(l => l.trim()).filter(Boolean) : [];
+  if (!lines.length || lines.length > 20) fail('Dán từ 1 đến 20 email mỗi lần');
+  const parsed = lines.map((line, i) => { try { return parseMailLine(line); } catch { return fail(`Dòng ${i + 1}: email không hợp lệ`); } });
+  const emails = parsed.map(p => p.email);
+  if (new Set(emails).size !== emails.length) fail('Danh sách có email trùng nhau');
+  const groupId = b.groupId == null || b.groupId === '' ? null : id(b.groupId);
+  if (groupId !== null) {
+    const [g] = await db.select({ id: groups.id }).from(groups).where(and(eq(groups.id, groupId), eq(groups.ownerUserId, owner)));
+    if (!g) fail('Không tìm thấy nhóm', 404);
+  }
+  const taken = await db.select({ username: accounts.username }).from(accounts)
+    .where(and(eq(accounts.ownerUserId, owner), inArray(sql`lower(${accounts.username})`, emails)));
+  if (taken.length) fail(`Đã có tài khoản: ${taken.map(t => t.username).slice(0, 3).join(', ')}`, 409);
+  const rows = [];
+  for (const p of parsed) rows.push({
+    ownerUserId: owner, username: p.email, groupId, browserProxyMode: 'inherit',
+    encEmail: await encrypt(p.email), encEmailPassword: p.mailPassword ? await encrypt(p.mailPassword) : null,
+    encPassword: await encrypt(newTikTokPassword()), note: 'Đăng ký qua Social Manager',
+  });
+  const created: Array<{ id: number; username: string }> = [];
+  for (let i = 0; i < rows.length; i += 8) created.push(...await db.insert(accounts).values(rows.slice(i, i + 8)).returning({ id: accounts.id, username: accounts.username }));
+  const at = now();
+  const regRows = created.map(a => ({ accountId: a.id, ownerUserId: owner, email: maskEmail(a.username), state: 'pending', createdAt: at }));
+  for (let i = 0; i < regRows.length; i += 12) await db.insert(registrations).values(regRows.slice(i, i + 12));
+  const ids = created.map(a => a.id);
+  const proxyGroup = groupNameOf(b.proxyGroup);
+  if (proxyGroup) await distributeProxies(owner, { groupName: proxyGroup, ids });
+  // The accounts are saved either way; opening the windows may wait (machine offline → "Mở đăng ký" later).
+  let opened: { results: Array<{ id: number; ok: boolean; error?: string }> } = { results: [] }, openError: string | undefined;
+  if (b.deviceId) {
+    try { opened = await queue(owner, { kind: 'register', ids, deviceId: b.deviceId }); }
+    catch (e) { openError = e instanceof AuthError ? e.message : 'Không mở được phiên đăng ký'; }
+  }
+  return { ok: true, created: created.length, opened: opened.results.filter(r => r.ok).length, results: opened.results, openError };
+}
+/** The registrations, newest first, with their account's current name and window status. */
+export async function listRegistrations(owner: number) {
+  return db.select({ accountId: registrations.accountId, email: registrations.email, state: registrations.state, handle: registrations.handle,
+    createdAt: registrations.createdAt, doneAt: registrations.doneAt, username: accounts.username, profileStatus: profiles.status })
+    .from(registrations)
+    .innerJoin(accounts, and(eq(accounts.id, registrations.accountId), eq(accounts.ownerUserId, owner)))
+    .leftJoin(profiles, eq(profiles.accountId, registrations.accountId))
+    .where(eq(registrations.ownerUserId, owner)).orderBy(desc(registrations.createdAt)).limit(200);
+}
 /** "Chia đều": give each selected account its own proxy from the group, as evenly as possible —
  *  every account goes to the group's proxy that has the fewest accounts at that moment (counting
  *  the accounts already on it), so the group stays balanced even across several runs. Disabled
@@ -429,7 +496,8 @@ export async function queue(owner: number, b: Record<string, unknown>) {
   const deviceId = str(b.deviceId, 40); const kind = str(b.kind);
   const [device] = await db.select().from(devices).where(and(eq(devices.id, deviceId), eq(devices.ownerUserId, owner), eq(devices.revoked, 0)));
   if (!device || device.lastSeenAt < now() - 60) fail("Máy Windows chưa kết nối hoặc đang offline", 409);
-  if (!["open", "close", "check_proxy", 'post', 'preview', 'hide', 'feed'].includes(kind)) fail("Lệnh không hợp lệ");
+  if (!["open", "close", "check_proxy", 'post', 'preview', 'hide', 'feed', 'register'].includes(kind)) fail("Lệnh không hợp lệ");
+  if (kind === 'register' && !atLeast(device.version, [1, 0, 30])) fail('Cập nhật chương trình Windows lên 1.0.30 để đăng ký tài khoản', 409);
   if (kind === 'hide' && !atLeast(device.version, [1, 0, 4])) fail('Cập nhật chương trình Windows lên 1.0.4 để dùng Ẩn bài', 409);
   if (kind === 'feed' && !atLeast(device.version, [1, 0, 12])) fail('Cập nhật chương trình Windows lên 1.0.12 để dùng Lướt feed', 409);
   const version = device.version.split('.').map(Number);
@@ -479,6 +547,7 @@ export async function queue(owner: number, b: Record<string, unknown>) {
       if (kind !== 'preview' && profile && profile.ownerUserId === owner && profile.deviceId !== deviceId && profile.status !== "revoked") fail("Hồ sơ nằm trên máy khác. Dùng Tạo hồ sơ trên máy khác trước.", 409);
       if (kind === "close" && (!profile || profile.ownerUserId !== owner)) fail("Chưa có hồ sơ", 409);
       if (kind === 'open' && (busy(target, 'open') || inserts.some(j => j.accountId === target))) { result.push({ id: target, ok: true }); continue; }
+      if (kind === 'register' && (busy(target, 'open', false) || busy(target, 'register', false))) fail('Tài khoản đang mở trình duyệt', 409);
       if (kind === 'hide' && busy(target, 'hide')) fail('Tài khoản đang ẩn bài', 409);
       const jobId = uuid();
       let payload: string | null = null;
@@ -556,7 +625,7 @@ export async function queue(owner: number, b: Record<string, unknown>) {
       inserts.push({ id: jobId, ownerUserId: owner, deviceId, kind, accountId: config ? target : null, proxyId: p?.id ?? null,
         payload, configKey: config?.key ?? String(p?.revision), autofill: b.autofill === false ? 0 : 1,
         createdAt: now() + (kind === 'post' && accountIdle ? 1 : 0), // after its `open`
-        expiresAt: now() + (kind === 'post' ? POST_TTL : ['open', 'hide', 'feed'].includes(kind) ? 3600 : 600) }); // these may wait for a free window
+        expiresAt: now() + (kind === 'post' || kind === 'register' ? POST_TTL : ['open', 'hide', 'feed'].includes(kind) ? 3600 : 600) }); // these may wait for a free window
       result.push({ id: target, ok: true });
     } catch (e) { result.push({ id: target, ok: false, error: e instanceof AuthError ? e.message : "Đã có lệnh/phiên đang chạy cho tài khoản này" }); }
   }
@@ -643,6 +712,9 @@ export async function sync(device: Device, b: Record<string, unknown>) {
           .where(and(eq(accounts.ownerUserId, device.ownerUserId), sql`lower(${accounts.username}) = ${handle.toLowerCase()}`, sql`${accounts.id} <> ${job.accountId}`)).limit(1);
         if (!taken) await db.update(accounts).set({ username: handle, updatedAt: new Date() })
           .where(and(eq(accounts.id, job.accountId), eq(accounts.ownerUserId, device.ownerUserId))).catch(() => {});
+        // A registration window: TikTok now shows the new account's @handle — registered.
+        if (job.kind === 'register') await db.update(registrations).set({ state: 'done', handle, doneAt: now() })
+          .where(and(eq(registrations.accountId, job.accountId), eq(registrations.ownerUserId, device.ownerUserId)));
       }
       continue;
     }
@@ -763,7 +835,7 @@ export async function sync(device: Device, b: Record<string, unknown>) {
   // One piece of work per account at a time: a queued post / hide / feed waits until the one already
   // running on that account ends, then continues in the same window (no close + reopen).
   const working = new Set(candidates.filter(j => WORK.includes(j.kind) && ['claimed', 'running'].includes(j.state)).map(j => j.accountId));
-  const needsWindow = (j: typeof candidates[number]) => j.kind === 'open' || (WORK.includes(j.kind) && !openProfiles.has(j.accountId!));
+  const needsWindow = (j: typeof candidates[number]) => j.kind === 'open' || j.kind === 'register' || (WORK.includes(j.kind) && !openProfiles.has(j.accountId!));
   const picked: typeof candidates = [];
   for (const j of candidates.filter(j => j.kind === 'close').concat(candidates.filter(j => j.kind !== 'close'))) {
     if (known.includes(j.id)) continue;
@@ -837,7 +909,7 @@ export async function claim(device: Device, jobId: string) {
         const [current] = await db.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.id, p.jobId), eq(jobs.state, 'running'), eq(jobs.deviceId, device.id)));
         reuse = !!current;
       }
-      const opens = j.kind === "open" || (selfOpening && !reuse);
+      const opens = j.kind === "open" || j.kind === 'register' || (selfOpening && !reuse);
       if (opens && (e.key !== j.configKey || e.proxy?.enabled === 0)) fail("Cấu hình đã đổi; hãy mở lại", 409);
       if (opens) {
         if (p && p.ownerUserId === device.ownerUserId && p.status !== "revoked" && p.deviceId !== device.id) fail("Hồ sơ nằm trên máy khác", 409);
@@ -856,10 +928,12 @@ export async function claim(device: Device, jobId: string) {
         email: await decrypt(e.account.encEmail), mailPassword: await decrypt(e.account.encEmailPassword),
         recoveryEmail: await decrypt(e.account.encRecoveryEmail), mailRefreshToken: await decrypt(e.account.encMailToken), mailClientId: e.account.mailClientId,
       } : {};
-      payload = { accountId: j.accountId, profileId: p.id, username: e.account.username, password: opens && j.autofill ? await decrypt(e.account.encPassword) : null, twofa: opens && j.autofill ? await decrypt(e.account.enc2fa) : null, ...mail, autofill: !!j.autofill, proxy: opens ? await proxySecret(e.proxy) : null, ...(j.kind === 'post' ? JSON.parse(j.payload!) : {}), ...(j.kind === 'feed' && j.payload ? JSON.parse(j.payload) : {}), ...(selfOpening ? { reuse } : {}), ...(j.kind === 'close' && closeIsAuto(j.payload) ? { auto: true } : {}) };
+      payload = { accountId: j.accountId, profileId: p.id, username: e.account.username, password: opens && j.autofill ? await decrypt(e.account.encPassword) : null, twofa: opens && j.autofill ? await decrypt(e.account.enc2fa) : null, ...mail, autofill: !!j.autofill, proxy: opens ? await proxySecret(e.proxy) : null, ...(j.kind === 'post' ? JSON.parse(j.payload!) : {}), ...(j.kind === 'feed' && j.payload ? JSON.parse(j.payload) : {}), ...(selfOpening ? { reuse } : {}), ...(j.kind === 'close' && closeIsAuto(j.payload) ? { auto: true } : {}), ...(j.kind === 'register' ? { register: true } : {}) };
     }
     const changed = await db.update(jobs).set({ state: "running" }).where(and(eq(jobs.id, j.id), inArray(jobs.state, ["claimed", "running"]))).returning({ id: jobs.id });
     if (!changed.length) fail("Lệnh đã bị hủy", 409);
+    if (j.kind === 'register') await db.update(registrations).set({ state: 'opened' })
+      .where(and(eq(registrations.accountId, j.accountId!), eq(registrations.ownerUserId, device.ownerUserId), eq(registrations.state, 'pending')));
     // Check ownership again after the writes, before returning decrypted material.
     if (j.accountId) await accountFor(device.ownerUserId, j.accountId);
     const [stillAllowed] = await db.select({ id: devices.id }).from(devices).innerJoin(appUsers, eq(appUsers.id, devices.ownerUserId)).where(and(eq(devices.id, device.id), eq(devices.revoked, 0), eq(appUsers.isActive, 1)));

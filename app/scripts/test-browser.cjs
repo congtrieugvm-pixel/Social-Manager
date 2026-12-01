@@ -448,6 +448,43 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     // The accounts tab sees the groups.
     assert.ok((await s.browserState(1)).proxies.some(p => p.groupName === 'Mexico'));
   });
+  await test('"Đăng ký tài khoản": mailboxes become accounts, a registration window opens, the @handle finishes it', async () => {
+    const pair = await s.createPairing(1);
+    const enrolled = await s.enroll({ code: pair.code, name: 'register fixture', version: '1.0.29' });
+    let device = await s.authenticateDevice(req(enrolled.token));
+    await s.sync(device, { runId: 'reg', version: '1.0.29', capacity: 0 });
+    device = await s.authenticateDevice(req(enrolled.token));
+    assert.equal(s.parseMailLine('Me.One@Hotmail.com|pa:ss w').email, 'me.one@hotmail.com');
+    assert.equal(s.parseMailLine('a@b.co----secret').mailPassword, 'secret');
+    assert.equal(s.parseMailLine('solo@outlook.com').mailPassword, '');
+    await assert.rejects(s.createRegistrations(1, { lines: 'not-an-email' }), e => /Dòng 1/.test(e.message));
+    // An old agent can't register: the accounts are still saved, the reason is returned.
+    const early = await s.createRegistrations(1, { lines: 'reg1@hotmail.com|mp1\nreg2@outlook.com:mp2', deviceId: device.id });
+    assert.equal(early.created, 2); assert.equal(early.opened, 0); assert.match(early.openError, /1\.0\.30/);
+    const acc = row('accounts').find(a => a.username === 'reg1@hotmail.com');
+    assert.ok(acc.enc_password && acc.enc_email && acc.enc_email_password, 'TikTok password generated, mailbox stored, all encrypted');
+    await assert.rejects(s.createRegistrations(1, { lines: 'REG1@hotmail.com' }), e => e.status === 409, 'no duplicate account');
+    await s.sync(device, { runId: 'reg', version: '1.0.30', capacity: 0 });
+    device = await s.authenticateDevice(req(enrolled.token));
+    const res = await s.createRegistrations(1, { lines: 'reg3@hotmail.com|mp3', deviceId: device.id });
+    assert.equal(res.opened, 1);
+    const reg3 = row('accounts').find(a => a.username === 'reg3@hotmail.com');
+    let sync = await s.sync(device, { runId: 'reg', capacity: 2, slots: 3 });
+    const handed = sync.jobs.find(j => j.kind === 'register');
+    assert.ok(handed, 'a register job needs and gets a window');
+    const claim = await s.claim(device, handed.id);
+    assert.equal(claim.register, true); assert.equal(claim.email, 'reg3@hotmail.com'); assert.equal(claim.mailPassword, 'mp3');
+    assert.ok(claim.password && claim.password.length >= 8 && /[!@#$%]/.test(claim.password) && /\d/.test(claim.password));
+    assert.ok(claim.profileId, 'a fresh browser profile');
+    assert.equal(row('browser_registrations').find(r => r.account_id === reg3.id).state, 'opened');
+    // The user finished signing up: the agent reports the real @handle.
+    await s.sync(device, { runId: 'reg', capacity: 1, knownJobs: [claim.id], reports: [{ jobId: claim.id, profileId: claim.profileId, status: 'logged_in' }, { jobId: claim.id, handle: 'newcreator.01' }] });
+    assert.equal(row('accounts').find(a => a.id === reg3.id).username, 'newcreator.01');
+    const r3 = row('browser_registrations').find(r => r.account_id === reg3.id);
+    assert.equal(r3.state, 'done'); assert.equal(r3.handle, 'newcreator.01'); assert.equal(r3.email, 'reg***@hotmail.com');
+    const dash = await s.dashboard(1, '', []);
+    assert.ok(dash.registrations.some(r => r.username === 'newcreator.01' && r.state === 'done'));
+  });
   console.log(`${passed} browser integration scenarios passed (isolated in-memory SQLite).`);
   sqlite.close();
 })().catch(e => { console.error(e); process.exitCode = 1; });

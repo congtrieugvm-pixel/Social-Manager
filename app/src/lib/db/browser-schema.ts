@@ -35,6 +35,12 @@ export const postScenarios = sqliteTable("post_scenarios", {
   timeMode: text("time_mode").notNull().default("now"), atMin: integer("at_min"), startMin: integer("start_min"), endMin: integer("end_min"),
   deleteAfter: integer("delete_after").notNull().default(0), updatedAt: integer("updated_at").notNull(),
 });
+/** "Đăng ký tài khoản": a mailbox being registered on TikTok by the user in a browser the agent prepares. */
+export const browserRegistrations = sqliteTable('browser_registrations', {
+  accountId: integer('account_id').primaryKey(), ownerUserId: integer('owner_user_id').notNull(),
+  email: text('email').notNull(), state: text('state').notNull().default('pending'), handle: text('handle'),
+  createdAt: integer('created_at').notNull(), doneAt: integer('done_at'),
+});
 export const browserJobs = sqliteTable("browser_jobs", {
   result: text('result'),
   payload: text('payload'),
