@@ -354,7 +354,7 @@ export default function BrowserManager() {
     <div hidden={section !== 'register'}>
       <section className={styles.panel}>
         <div className={styles.sectionHeading}><div><h2>Đăng ký tài khoản TikTok</h2>
-          <p>Mỗi email mở một trình duyệt mới (nằm trong Browser Manager) ở trang đăng ký bằng email: email và mật khẩu đã điền sẵn, mã TikTok gửi về hộp thư được tự điền. <b>Bạn chọn ngày sinh, giải captcha và bấm Đăng ký.</b> Xong là tài khoản tự lưu vào danh sách với @username thật, trình duyệt giữ đăng nhập.</p></div></div>
+          <p>Mỗi email mở một trình duyệt mới (nằm trong Browser Manager) và tự đăng ký bằng email: chọn ngày sinh, điền email + mật khẩu, bấm Gửi mã, lấy mã từ hộp thư (OAuth hoặc mật khẩu mail), bấm Next, bỏ qua bước đặt username. <b>Bạn chỉ giải captcha khi nó hiện</b> — chương trình chờ bạn giải xong rồi làm tiếp. Xong là tài khoản tự lưu với @username thật, trình duyệt giữ đăng nhập.</p></div></div>
         <div className={styles.form}>
           <label className={styles.wide}>Email (mỗi dòng một hộp thư: <code>email|mật khẩu|refresh_token|client_id</code> hoặc <code>email|mật khẩu</code>, tối đa 20)
             <textarea rows={5} value={regLines} onChange={event => setRegLines(event.target.value)} placeholder={'abc@hotmail.com|matkhau|M.C5xx_BAY.0.U.-Cg…|9e5f94bc-e8a4-4e73-b8be-63364c29d753\nxyz@outlook.com|matkhau'} /></label>

@@ -305,40 +305,118 @@ export function watchVerification(context: BrowserContext, twofa: string | null,
 /** TikTok's sign-up form, the email way. */
 export const SIGNUP_URL = inEnglish('https://www.tiktok.com/signup/phone-or-email/email');
 const onSignupPage = (page: Page) => { try { return new URL(page.url()).pathname.startsWith('/signup'); } catch { return false; } };
-/** "Đăng ký tài khoản" (the user signs up; this prepares and fills the repetitive parts): open the
- *  email sign-up form, fill the email and the new password, and type the code TikTok emails (read
- *  from the mailbox) when its box shows. The user picks the birthday, solves the CAPTCHA and presses
- *  the buttons. Done when TikTok shows a signed-in @handle (after "Sign up" and the optional
- *  username step); gives up after `waitMs` with the window left open. */
-export async function registerAccount(page: Page, email: string | null, password: string | null, check = () => {}, getMailCode?: MailCodeResolver, waitMs = 30 * 60_000, everyMs = 2000): Promise<LoginOutcome & { handle?: string }> {
+/** "Đăng ký tài khoản": fill and drive TikTok's email sign-up form; the USER solves the CAPTCHA.
+ *  Calibrated on the live form (2026-12-02): email input[name=email], password input[type=password],
+ *  code input[placeholder="Enter 6-digit code"], button[data-e2e=send-code-button], Next =
+ *  button[type=submit], birthday = 3 [role=combobox] (aria-label Month/Day/Year) whose options are
+ *  #Month-options-item-N etc. A phone form (TikTok picks it by IP) is switched to email first.
+ *  Each pass looks at what the page shows and does the next step; while a CAPTCHA is on screen it
+ *  does nothing (the user solves it). The code TikTok emails is read from the mailbox (OAuth token
+ *  or password) and typed; "Create username" is skipped. Done when a signed-in @handle shows. */
+export async function registerAccount(page: Page, email: string | null, password: string | null, check = () => {}, getMailCode?: MailCodeResolver, waitMs = 30 * 60_000, everyMs = 1500): Promise<LoginOutcome & { handle?: string }> {
   await page.goto(SIGNUP_URL, { timeout: 45000, waitUntil: 'domcontentloaded' }).catch(() => {});
   check();
-  const stopCodes = watchVerification(page.context(), null, getMailCode);
-  try {
-    const end = Date.now() + waitMs;
-    let filled = false;
-    while (Date.now() < end) {
-      check();
-      // Fill once the form is there (it can render late), and again if TikTok re-rendered it empty.
-      if (onSignupPage(page) && (!filled || !(await page.locator('input[type="password"]').first().inputValue({ timeout: 500 }).catch(() => 'x')))) filled = await fillSignup(page, email, password).catch(() => false);
-      const href = await page.locator('[data-e2e="profile-icon"] a[href^="/@"], a[data-e2e="profile-icon"][href^="/@"], a[data-e2e="nav-profile"][href^="/@"]').first().getAttribute('href', { timeout: 800 }).catch(() => null);
-      const handle = href?.match(/^\/@([^/?#]+)/)?.[1];
-      if (handle) return { result: 'submitted', handle: decodeURIComponent(handle) };
-      await sleep(everyMs);
+  const end = Date.now() + waitMs;
+  const birthday = randomBirthday();
+  let sentAt = 0, typedCode = '', nextAt = 0;
+  while (Date.now() < end) {
+    check();
+    const handle = await page.locator('[data-e2e="profile-icon"] a[href^="/@"], a[data-e2e="profile-icon"][href^="/@"], a[data-e2e="nav-profile"][href^="/@"]').first().getAttribute('href', { timeout: 800 }).catch(() => null);
+    const found = handle?.match(/^\/@([^/?#]+)/)?.[1];
+    if (found) return { result: 'submitted', handle: decodeURIComponent(found) };
+    // The CAPTCHA is the user's: touch nothing while it is up.
+    if (await signupCaptcha(page)) { await sleep(everyMs); continue; }
+    try {
+      await signupStep(page, { email, password, birthday, getMailCode, check,
+        sent: () => sentAt, markSent: () => { sentAt = Date.now(); typedCode = ''; },
+        typed: () => typedCode, markTyped: (c: string) => { typedCode = c; },
+        next: () => nextAt, markNext: () => { nextAt = Date.now(); } });
+    } catch (e) {
+      if (e instanceof Error && e.message === 'INTERRUPTED') throw e;
+      // TikTok won't take this email (already registered…): stop, the window stays open.
+      if (e instanceof Error && e.message.startsWith('REGISTER:')) return { result: 'rejected', error: e.message.slice('REGISTER:'.length) };
+      // Anything else (a click that missed, the page re-rendering): next pass tries again.
     }
-    return { result: 'pending', error: 'Chưa hoàn tất đăng ký (cửa sổ vẫn mở — đăng ký xong thì mở lại để lưu)' };
-  } finally { stopCodes(); }
+    await sleep(everyMs);
+  }
+  return { result: 'pending', error: 'Chưa hoàn tất đăng ký (cửa sổ vẫn mở để làm tiếp)' };
 }
-/** Fill the sign-up form's email and password (each only if empty). True once both were found. */
-async function fillSignup(page: Page, email: string | null, password: string | null): Promise<boolean> {
-  const mail = await firstVisible(page.locator('input[name="email"], input[type="email"], input[placeholder*="email" i]'));
-  const pass = await firstVisible(page.locator('input[type="password"]'));
-  if (!mail || !pass) return false;
-  if (email && !(await mail.inputValue().catch(() => ''))) await mail.fill(email);
-  if (password && !(await pass.inputValue().catch(() => ''))) await pass.fill(password);
-  return true;
+const SIGNUP_CAPTCHA = 'iframe[src*="captcha"], [id*="captcha" i], [class*="captcha_verify" i], [class*="captcha-verify" i]';
+const signupCaptcha = (page: Page) => page.locator(SIGNUP_CAPTCHA).first().isVisible().catch(() => false);
+/** An adult birthday (20–35 years old), the same for every try of one account. */
+function randomBirthday() {
+  const year = new Date().getFullYear() - 20 - Math.floor(Math.random() * 16);
+  return { month: 1 + Math.floor(Math.random() * 12), day: 1 + Math.floor(Math.random() * 28), year };
 }
-
+/** TikTok refusing this email for good (no point in pressing on). */
+const EMAIL_TAKEN = /already (registered|taken|in use|been used)|đã được (đăng ký|sử dụng)/i;
+interface SignupState {
+  email: string | null; password: string | null; birthday: { month: number; day: number; year: number };
+  getMailCode?: MailCodeResolver; check: () => void;
+  sent: () => number; markSent: () => void; typed: () => string; markTyped: (code: string) => void; next: () => number; markNext: () => void;
+}
+/** One step of the sign-up, depending on what the page shows now. */
+async function signupStep(page: Page, s: SignupState) {
+  // After "Next": the optional "Create username" step — skip it (TikTok keeps a generated one).
+  const skip = await firstVisible(page.getByRole('button', { name: /^\s*(skip|bỏ qua)\s*$/i }));
+  if (skip) { await skip.click({ timeout: 5000 }); return; }
+  if (!onSignupPage(page)) return;
+  const emailBox = await firstVisible(page.locator('input[name="email"]'));
+  if (!emailBox) {
+    // TikTok opened the phone form (it picks one by IP): switch to email.
+    const toEmail = await firstVisible(page.getByText(/^\s*sign up with email\s*$/i));
+    if (toEmail) await toEmail.click({ timeout: 5000 });
+    return;
+  }
+  const error = await page.locator('form').getByText(ERROR_TEXT).first().innerText({ timeout: 300 }).catch(() => null);
+  if (error && EMAIL_TAKEN.test(error)) throw new Error('REGISTER:' + error.trim().slice(0, 160));
+  // Birthday: each of Month / Day / Year still showing its placeholder gets its value.
+  const parts: Array<[string, number, (v: number) => string]> = [
+    ['Month', s.birthday.month - 1, v => `#Month-options-item-${v}`],
+    ['Day', s.birthday.day - 1, v => `#Day-options-item-${v}`],
+    ['Year', s.birthday.year, v => `[id^="Year-options-item-"]:text-is("${v}")`],
+  ];
+  for (const [label, value, option] of parts) {
+    const box = page.locator(`[role="combobox"][aria-label^="${label}"]`).first();
+    if (!(await box.isVisible().catch(() => false))) continue;
+    if ((await box.innerText().catch(() => label)).trim() !== label) continue; // already chosen
+    await box.click({ timeout: 5000 }); await sleep(500 + Math.random() * 400); s.check();
+    const item = page.locator(option(value)).first();
+    await item.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+    await item.click({ timeout: 5000 }); await sleep(400 + Math.random() * 400);
+    return; // one thing per pass: the page re-renders
+  }
+  // Email and password, typed like a person (each only if still empty).
+  const passBox = await firstVisible(page.locator('input[type="password"]'));
+  for (const [box, value] of [[emailBox, s.email], [passBox, s.password]] as const) {
+    if (!box || !value || (await box.inputValue().catch(() => ''))) continue;
+    await box.click({ timeout: 5000 });
+    await box.pressSequentially(value, { delay: 40 + Math.random() * 50 });
+    await sleep(300); return;
+  }
+  const codeBox = await firstVisible(page.locator('input[placeholder*="6-digit" i], input[placeholder*="code" i]'));
+  const send = page.locator('button[data-e2e="send-code-button"]').first();
+  const typed = codeBox ? await codeBox.inputValue().catch(() => '') : '';
+  // Ask for the code (again after 3 minutes without one).
+  if (!/^\d{6}$/.test(typed) && (!s.sent() || Date.now() - s.sent() > 180_000) && await send.isEnabled().catch(() => false)) {
+    await send.click({ timeout: 5000 }); s.markSent(); return;
+  }
+  // The code TikTok emailed: read it and type it.
+  if (s.sent() && codeBox && !/^\d{6}$/.test(typed) && s.getMailCode) {
+    const code = await s.getMailCode(s.sent()).catch(() => null);
+    s.check();
+    if (code && code !== s.typed() && !(await signupCaptcha(page))) {
+      await codeBox.click({ timeout: 5000 }); await codeBox.press('Control+a').catch(() => {}); await codeBox.press('Delete').catch(() => {});
+      await codeBox.pressSequentially(code, { delay: 60 + Math.random() * 40 }); s.markTyped(code);
+    }
+    return;
+  }
+  // All filled: Next (again if nothing happened for a while).
+  const next = page.locator('button[type="submit"]').first();
+  if (/^\d{6}$/.test(typed) && (!s.next() || Date.now() - s.next() > 25_000) && await next.isEnabled().catch(() => false)) {
+    await next.click({ timeout: 5000 }); s.markNext();
+  }
+}
 /** The @handle TikTok shows as signed in (nav profile link), or null if none within `ms`. */
 export async function signedInHandle(page: Page, ms: number): Promise<string | null> {
   const end = Date.now() + ms;

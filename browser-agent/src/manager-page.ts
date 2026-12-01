@@ -139,7 +139,7 @@ body.docked .empty { padding:40px 8px; }
   var grid = document.getElementById('grid'), empty = document.getElementById('empty');
   var tiles = {}, shotUrls = {}, shotAt = {}, busy = {};
   var STATUS = { starting: 'Đang mở', open: 'Đã mở', logged_in: 'Đã đăng nhập', unverified: 'Chưa xác minh', needs_verification: 'Cần xác minh', wrong_account: 'Nhầm tài khoản', closed: 'Đã đóng' };
-  var KIND = { open: 'Mở trình duyệt', hide: 'Ẩn bài', post: 'Đăng video', feed: 'Lướt feed', register: 'Đăng ký tài khoản (bạn chọn ngày sinh, giải captcha, bấm Đăng ký)' };
+  var KIND = { open: 'Mở trình duyệt', hide: 'Ẩn bài', post: 'Đăng video', feed: 'Lướt feed', register: 'Đăng ký tài khoản (giải captcha khi nó hiện)' };
   var STEP = { window: 'Đang mở trình duyệt', login: 'Đang đăng nhập', open: 'Mở trang đăng', queue: 'Chờ lượt tải lên (cùng proxy)', file: 'Chọn video', caption: 'Điền caption', schedule: 'Đặt lịch', upload: 'Đang tải lên', submit: 'Bấm Đăng', confirm: 'Chờ TikTok xác nhận' };
   var ERR = { FOLDER_EMPTY: 'Thư mục hết video chưa đăng', FOLDER_INVALID: 'Thư mục không hợp lệ', UPLOAD_FAILED: 'TikTok không nhận video (tải lên thất bại)', POST_MANUAL: 'Chưa đăng được (cần đăng nhập/xác minh hoặc TikTok đổi giao diện)', POST_UNKNOWN: 'Đã bấm Đăng nhưng không rõ kết quả', POST_SCHEDULE_MANUAL: 'Không đặt được lịch đăng', WRONG_PASSWORD: 'Sai mật khẩu', PROXY_FAILED: 'Proxy lỗi', BROWSER_FAILED: 'Trình duyệt lỗi', INTERRUPTED: 'Đã dừng', PROFILE_BUSY: 'Hồ sơ đang bận', HIDE_MANUAL: 'Cần đăng nhập để ẩn bài', HIDE_FAILED: 'Ẩn bài chưa xong', FEED_MANUAL: 'Cần đăng nhập để lướt feed', FEED_FAILED: 'Lướt feed bị lỗi' };
   function errText(code) { return ERR[code] || code || 'Lỗi'; }

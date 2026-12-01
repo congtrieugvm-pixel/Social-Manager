@@ -96,29 +96,34 @@ test('the 2-step code is typed by itself whenever its box shows up — once per 
   assert.equal(typeof watchVerification({ pages: () => [page] }, null), 'function');
 });
 
-test('sign-up: fills the email and the new password, finishes when TikTok shows the new @handle', async () => {
-  const state = { url: '', email: '', password: '', polls: 0 };
-  const input = kind => ({
-    isVisible: async () => true,
-    inputValue: async () => state[kind],
-    fill: async v => { state[kind] = v; },
+test('sign-up: hands off while the CAPTCHA is up, stops on "already registered", done at the @handle', async () => {
+  const state = { captcha: true, polls: 0, done: false, error: null, clicks: 0, emailVisible: false };
+  const el = (visible = false) => ({
+    isVisible: async () => visible, isEnabled: async () => true, inputValue: async () => '', innerText: async () => '',
+    click: async () => { state.clicks++; }, pressSequentially: async () => { state.clicks++; }, press: async () => {}, scrollIntoViewIfNeeded: async () => {},
+    getAttribute: async () => null,
   });
   const page = {
-    url: () => state.url,
-    goto: async u => { state.url = u; },
-    context: () => ({ pages: () => [] }),
+    url: () => 'https://www.tiktok.com/signup/phone-or-email/email?lang=en',
+    goto: async () => {},
+    getByRole: () => ({ all: async () => [] }),
+    getByText: () => ({ all: async () => [] }),
     locator: s => {
-      if (s.includes('profile-icon')) return { first: () => ({ getAttribute: async () => (++state.polls > 3 ? '/@new.creator_1' : null) }) };
-      const kind = s.includes('password') ? 'password' : 'email';
-      return { all: async () => [input(kind)], first: () => ({ inputValue: async () => state[kind] }) };
+      if (s.includes('profile-icon')) return { first: () => ({ getAttribute: async () => (state.done ? '/@fresh.one' : null) }) };
+      if (s.includes('captcha')) return { first: () => ({ isVisible: async () => { state.polls++; if (state.polls > 3) state.captcha = false; if (state.polls > 4 && !state.error) state.done = true; return state.captcha; } }) };
+      if (s === 'form') return { getByText: () => ({ first: () => ({ innerText: async () => { if (state.error) return state.error; throw new Error('none'); } }) }) };
+      if (s.includes('name="email"')) return { all: async () => [el(state.emailVisible)], first: () => el(state.emailVisible) };
+      return { all: async () => [], first: () => el(false) };
     },
   };
   const out = await registerAccount(page, 'me@hotmail.com', 'Secr3t!pass', () => {}, undefined, 10_000, 5);
-  assert.equal(state.url, SIGNUP_URL); assert.ok(SIGNUP_URL.includes('/signup/') && SIGNUP_URL.includes('lang=en'));
-  assert.equal(state.email, 'me@hotmail.com'); assert.equal(state.password, 'Secr3t!pass');
-  assert.deepEqual(out, { result: 'submitted', handle: 'new.creator_1' });
-  // Not finished in time: pending (window left open). A closed window stops it.
-  state.polls = -1e9;
-  assert.equal((await registerAccount(page, 'me@hotmail.com', 'x', () => {}, undefined, 30, 5)).result, 'pending');
+  assert.deepEqual(out, { result: 'submitted', handle: 'fresh.one' });
+  assert.equal(state.clicks, 0, 'nothing is clicked while the CAPTCHA is on screen');
+  // TikTok says the email is taken: stop and say why.
+  Object.assign(state, { captcha: false, polls: 10, done: false, error: 'This email address is already registered', emailVisible: true });
+  const taken = await registerAccount(page, 'me@hotmail.com', 'x', () => {}, undefined, 5_000, 5);
+  assert.equal(taken.result, 'rejected'); assert.match(taken.error, /already registered/);
+  // A closed window stops it.
   await assert.rejects(registerAccount(page, 'me@hotmail.com', 'x', () => { throw new Error('INTERRUPTED'); }, undefined, 1000, 5), /INTERRUPTED/);
+  assert.ok(SIGNUP_URL.includes('/signup/') && SIGNUP_URL.includes('lang=en'));
 });
