@@ -139,9 +139,9 @@ body.docked .empty { padding:40px 8px; }
   var grid = document.getElementById('grid'), empty = document.getElementById('empty');
   var tiles = {}, shotUrls = {}, shotAt = {}, busy = {};
   var STATUS = { starting: 'Đang mở', open: 'Đã mở', logged_in: 'Đã đăng nhập', unverified: 'Chưa xác minh', needs_verification: 'Cần xác minh', wrong_account: 'Nhầm tài khoản', closed: 'Đã đóng' };
-  var KIND = { open: 'Mở trình duyệt', hide: 'Ẩn bài', post: 'Đăng video', feed: 'Lướt feed', register: 'Đăng ký tài khoản (giải captcha khi nó hiện)' };
+  var KIND = { open: 'Mở trình duyệt', hide: 'Ẩn bài', post: 'Đăng video', feed: 'Lướt feed', rename: 'Đổi username', register: 'Đăng ký tài khoản (giải captcha khi nó hiện)' };
   var STEP = { window: 'Đang mở trình duyệt', login: 'Đang đăng nhập', open: 'Mở trang đăng', queue: 'Chờ lượt tải lên (cùng proxy)', file: 'Chọn video', caption: 'Điền caption', schedule: 'Đặt lịch', upload: 'Đang tải lên', submit: 'Bấm Đăng', confirm: 'Chờ TikTok xác nhận' };
-  var ERR = { FOLDER_EMPTY: 'Thư mục hết video chưa đăng', FOLDER_INVALID: 'Thư mục không hợp lệ', UPLOAD_FAILED: 'TikTok không nhận video (tải lên thất bại)', POST_MANUAL: 'Chưa đăng được (cần đăng nhập/xác minh hoặc TikTok đổi giao diện)', POST_UNKNOWN: 'Đã bấm Đăng nhưng không rõ kết quả', POST_SCHEDULE_MANUAL: 'Không đặt được lịch đăng', WRONG_PASSWORD: 'Sai mật khẩu', PROXY_FAILED: 'Proxy lỗi', BROWSER_FAILED: 'Trình duyệt lỗi', INTERRUPTED: 'Đã dừng', PROFILE_BUSY: 'Hồ sơ đang bận', HIDE_MANUAL: 'Cần đăng nhập để ẩn bài', HIDE_FAILED: 'Ẩn bài chưa xong', FEED_MANUAL: 'Cần đăng nhập để lướt feed', FEED_FAILED: 'Lướt feed bị lỗi' };
+  var ERR = { FOLDER_EMPTY: 'Thư mục hết video chưa đăng', FOLDER_INVALID: 'Thư mục không hợp lệ', UPLOAD_FAILED: 'TikTok không nhận video (tải lên thất bại)', POST_MANUAL: 'Chưa đăng được (cần đăng nhập/xác minh hoặc TikTok đổi giao diện)', POST_UNKNOWN: 'Đã bấm Đăng nhưng không rõ kết quả', POST_SCHEDULE_MANUAL: 'Không đặt được lịch đăng', WRONG_PASSWORD: 'Sai mật khẩu', PROXY_FAILED: 'Proxy lỗi', BROWSER_FAILED: 'Trình duyệt lỗi', INTERRUPTED: 'Đã dừng', PROFILE_BUSY: 'Hồ sơ đang bận', HIDE_MANUAL: 'Cần đăng nhập để ẩn bài', HIDE_FAILED: 'Ẩn bài chưa xong', FEED_MANUAL: 'Cần đăng nhập để lướt feed', FEED_FAILED: 'Lướt feed bị lỗi', RENAME_TAKEN: 'Username đã có người dùng (đã thử thêm số)', RENAME_LIMIT: 'TikTok chỉ cho đổi username 30 ngày một lần', RENAME_FAILED: 'Không đổi được username' };
   function errText(code) { return ERR[code] || code || 'Lỗi'; }
   // How the last post / hide / feed in this window ended.
   function lastText(l, now) {
@@ -152,6 +152,7 @@ body.docked .empty { padding:40px 8px; }
       return 'Lỗi: ' + errText(l.error) + (l.total ? ' · đã đăng ' + count : '') + when;
     }
     if (l.kind === 'hide') return (l.ok ? 'Đã ẩn xong' : 'Lỗi: ' + errText(l.error)) + (l.hide ? ' · ' + l.hide.changed + ' bài đã ẩn' : '') + when;
+    if (l.kind === 'rename') return (l.ok ? 'Đã đổi username thành @' + l.handle : 'Lỗi: ' + errText(l.error)) + when;
     if (l.kind === 'feed') return (l.ok ? 'Lướt xong' : 'Lỗi: ' + errText(l.error)) + (l.feed ? ' · xem ' + l.feed.watched + ', tim ' + l.feed.liked : '') + when;
     return (l.ok ? 'Xong' : 'Lỗi: ' + errText(l.error)) + when;
   }

@@ -27,8 +27,10 @@ export function describeScenario(s: Pick<Scenario, "perAccount" | "timeMode" | "
   return `${s.perAccount} bài/tài khoản · ${when}${s.deleteAfter ? " · xóa file sau khi đăng" : ""}`;
 }
 
-export function PostDialog({ count, deviceName, onClose, onPost }: {
+export function PostDialog({ count, deviceName, onClose, onPost, pickOnly = false }: {
   count: number; deviceName: string; onClose: () => void; onPost: (scenarioId: number) => Promise<void>;
+  /** Used from the "Mở trình duyệt" menu: the button only picks the scenario (nothing is posted here). */
+  pickOnly?: boolean;
 }) {
   const [scenarios, setScenarios] = useState<Scenario[] | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
@@ -86,7 +88,7 @@ export function PostDialog({ count, deviceName, onClose, onPost }: {
   return (
     <div className="modal-overlay" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
       <div className="modal ps-modal" role="dialog" aria-modal="true" aria-labelledby="ps-title">
-        <h2 id="ps-title" className="h2-serif">{draft ? (draft.id ? "Sửa kịch bản đăng" : "Tạo kịch bản đăng") : "Đăng bài"}</h2>
+        <h2 id="ps-title" className="h2-serif">{draft ? (draft.id ? "Sửa kịch bản đăng" : "Tạo kịch bản đăng") : pickOnly ? "Chọn kịch bản đăng" : "Đăng bài"}</h2>
         {scenarios === null ? (
           <p className="dialog-msg"><Loader2 size={15} className="spin" aria-hidden="true" /> Đang tải kịch bản…</p>
         ) : draft ? (
@@ -124,7 +126,7 @@ export function PostDialog({ count, deviceName, onClose, onPost }: {
             <div className="dialog-actions">
               <button type="button" className="btn" disabled={busy} onClick={onClose}>Hủy</button>
               <button type="button" className="btn btn-primary" disabled={busy || !current} onClick={() => void post()}>
-                {busy ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}Đăng {count} tài khoản
+                {busy ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <Send size={15} aria-hidden="true" />}{pickOnly ? "Chọn kịch bản này" : `Đăng ${count} tài khoản`}
               </button>
             </div>
           </>

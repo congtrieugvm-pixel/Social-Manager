@@ -497,6 +497,42 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     const dash = await s.dashboard(1, '', []);
     assert.ok(dash.registrations.some(r => r.username === 'newcreator.01' && r.state === 'done'));
   });
+  await test('"Mở trình duyệt" menu: open + đổi username + lướt feed queued in order; rename renames the account', async () => {
+    sqlite.exec("INSERT INTO accounts(id,owner_user_id,username,enc_password) VALUES (60,1,'old.one',NULL),(61,1,'old.two',NULL)");
+    const pair = await s.createPairing(1);
+    const enrolled = await s.enroll({ code: pair.code, name: 'menu fixture', version: '1.0.33' });
+    let device = await s.authenticateDevice(req(enrolled.token));
+    await s.sync(device, { runId: 'menu', version: '1.0.33', capacity: 0 });
+    device = await s.authenticateDevice(req(enrolled.token));
+    await assert.rejects(s.queue(1, { deviceId: device.id, kind: 'rename', ids: [60], renameTo: { 60: 'new.one' } }), e => e.status === 409 && /1\.0\.34/.test(e.message));
+    await s.sync(device, { runId: 'menu', version: '1.0.34', capacity: 0 });
+    device = await s.authenticateDevice(req(enrolled.token));
+    const bad = await s.queue(1, { deviceId: device.id, kind: 'rename', ids: [60], renameTo: { 60: 'bad name!' } });
+    assert.equal(bad.results[0].ok, false);
+    // The menu: open (order 0), rename (1), feed (4) — one task per account, in that order.
+    await s.queue(1, { deviceId: device.id, kind: 'open', ids: [60, 61], order: 0 });
+    await s.queue(1, { deviceId: device.id, kind: 'rename', ids: [60, 61], order: 1, renameTo: { 60: 'new.one', 61: 'new.two' }, closeWhenDone: true });
+    await s.queue(1, { deviceId: device.id, kind: 'feed', ids: [60], order: 4, durationMs: 60000, likeRate: 0.1, closeWhenDone: true });
+    const created = kind => row('browser_jobs').find(j => j.account_id === 60 && j.kind === kind).created_at;
+    assert.ok(created('open') < created('rename') && created('rename') < created('feed'), 'queued in menu order');
+    let sync = await s.sync(device, { runId: 'menu', capacity: 2, slots: 6 });
+    assert.deepEqual(sync.jobs.map(j => j.kind), ['open', 'open'], 'the windows first');
+    const opens = []; for (const j of sync.jobs) opens.push(await s.claim(device, j.id));
+    const known = opens.map(o => o.id);
+    sync = await s.sync(device, { runId: 'menu', capacity: 0, slots: 6, knownJobs: known, reports: opens.map(o => ({ jobId: o.id, profileId: o.profileId, status: 'logged_in' })) });
+    assert.deepEqual(sync.jobs.map(j => j.kind), ['rename', 'rename'], 'then the rename, before the feed');
+    const r60 = await s.claim(device, sync.jobs.find(j => row('browser_jobs').find(r => r.id === j.id).account_id === 60).id);
+    assert.equal(r60.rename, 'new.one'); assert.equal(r60.reuse, true, 'in the window the open owns'); assert.equal(r60.closeWhenDone, true);
+    known.push(r60.id);
+    // Done: the new @handle renames the account; the outcome is kept for the table.
+    sync = await s.sync(device, { runId: 'menu', capacity: 0, slots: 6, knownJobs: known, reports: [{ jobId: r60.id, handle: 'new.one' }, { jobId: r60.id, done: true, rename: { handle: 'new.one' } }] });
+    assert.equal(row('accounts').find(a => a.id === 60).username, 'new.one');
+    assert.deepEqual(JSON.parse(row('browser_jobs').find(j => j.id === r60.id).result), { handle: 'new.one' });
+    assert.ok(sync.jobs.some(j => j.kind === 'feed'), 'the feed comes next in the same window (no close: work left)');
+    assert.ok(!sync.jobs.some(j => j.kind === 'close' && row('browser_jobs').find(r => r.id === j.id).account_id === 60));
+    const failed = await s.queue(1, { deviceId: device.id, kind: 'rename', ids: [61], renameTo: {} });
+    assert.equal(failed.results[0].ok, false, 'a missing name is refused');
+  });
   console.log(`${passed} browser integration scenarios passed (isolated in-memory SQLite).`);
   sqlite.close();
 })().catch(e => { console.error(e); process.exitCode = 1; });

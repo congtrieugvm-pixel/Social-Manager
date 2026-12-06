@@ -2213,3 +2213,25 @@ body:has(.bd-pill) .toasts { bottom: 74px; }
 .tb-feed-unit { color: var(--muted); font-size: 12px; }
 .tb-autoclose { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 6px; color: var(--ink-soft); font-size: 12.5px; white-space: nowrap; cursor: pointer; }
 .tb-autoclose input { margin: 0; cursor: pointer; }
+/* "Mở trình duyệt ▾": tick features, their settings right under each tick. */
+.tb-run { position: relative; display: inline-flex; }
+.tb-run-panel { position: absolute; top: calc(100% + 6px); left: 0; z-index: 60; width: min(440px, calc(100vw - 32px)); max-height: min(76vh, 680px); overflow: auto;
+  display: grid; gap: 4px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-1, var(--paper, #fff)); color: var(--ink);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .18); }
+.tb-run-head { display: grid; gap: 2px; padding: 2px 4px 8px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.tb-run-head b { font-size: 14px; }
+.tb-run-head small, .tb-run-row small { color: var(--muted); font-size: 12px; font-weight: 400; }
+.tb-run-row { display: grid; grid-template-columns: 18px 16px 1fr; align-items: start; gap: 8px; padding: 8px 6px; border-radius: 8px; cursor: pointer; font-size: 13.5px; font-weight: 550; }
+.tb-run-row span { display: grid; gap: 1px; }
+.tb-run-row input { margin: 2px 0 0; width: 16px; height: 16px; cursor: pointer; }
+.tb-run-row svg { margin-top: 2px; color: var(--muted); }
+.tb-run-row:hover { background: var(--bg-2, rgba(127, 127, 127, .08)); }
+.tb-run-row.on svg { color: var(--accent, currentColor); }
+.tb-run-row.off { opacity: .55; cursor: not-allowed; }
+.tb-run-params { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin: 0 6px 6px 32px; padding: 10px; border-radius: 8px; background: var(--bg-2, rgba(127, 127, 127, .06)); }
+.tb-run-field { display: grid; gap: 4px; flex: 1 1 160px; font-size: 12px; color: var(--muted); }
+.tb-run-field .input, .tb-run-field textarea { width: 100%; font-size: 13px; }
+.tb-run-preview { flex-basis: 100%; margin: 0; padding-left: 16px; font-size: 12px; color: var(--ink-soft, var(--muted)); }
+.tb-run-preview em { color: var(--danger, #b42318); font-style: normal; }
+.tb-run-foot { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 10px; margin-top: 4px; border-top: 1px solid var(--line); }
+.tb-run-problem { flex: 1 1 100%; color: var(--danger, #b42318); font-size: 12px; }

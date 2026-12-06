@@ -17,7 +17,7 @@ export interface TilePost { posted: number; total: number; video?: number; step?
 /** How the last post / hide / feed in this window ended. */
 export interface LastResult {
   kind: string; at: number; ok: boolean; error?: string;
-  posted?: number; total?: number; hide?: { changed: number; skipped: number }; feed?: { watched: number; liked: number };
+  posted?: number; total?: number; hide?: { changed: number; skipped: number }; feed?: { watched: number; liked: number }; handle?: string;
 }
 export interface Tile {
   profileId: string; username: string; status: string; openedAt: number;
