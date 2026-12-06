@@ -25,10 +25,20 @@ export async function readGraphMail(accessToken: string, count = 10, fetcher: ty
 /** Poll the mailbox for the newest TikTok code after `since` (ms), up to ~90 s — over IMAP, or
  *  over Microsoft Graph when the mailbox token is a Graph one (`via`). */
 export async function pollTikTokCode(email: string, accessToken: string, since: number, check = () => {},
-    read = readRecentMail, via: 'imap' | 'graph' = 'imap', graph = readGraphMail): Promise<string | null> {
+    read = readRecentMail, via: 'imap' | 'graph' = 'imap', graph = readGraphMail,
+    toGraph?: () => Promise<string>, onGraph?: () => void): Promise<string | null> {
   for (let i = 0; i < 18; i++) {
     check();
-    const mails = via === 'graph' ? await graph(accessToken).catch(() => []) : (await read(email, accessToken, 8).catch(() => [])).map(toMail);
+    let mails: Mail[] = [];
+    if (via === 'graph') mails = await graph(accessToken).catch(() => []);
+    else {
+      try { mails = (await read(email, accessToken, 8)).map(toMail); }
+      catch {
+        // IMAP refused (seen live: "User is authenticated but not connected" — IMAP is off for the
+        // mailbox) — the same token usually reads through Microsoft Graph: switch for good.
+        if (toGraph) { try { accessToken = await toGraph(); via = 'graph'; onGraph?.(); mails = await graph(accessToken).catch(() => []); } catch { /* no Graph either */ } }
+      }
+    }
     const code = latestCode(mails, { sender: 'tiktok', digits: 6, since: since - 120000 });
     if (code) return code;
     await sleep(5000);

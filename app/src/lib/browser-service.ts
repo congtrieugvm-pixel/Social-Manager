@@ -155,7 +155,7 @@ export async function browserState(owner: number) {
     // Usernames ride along for the floating thread panel (joined, not an IN list: D1 caps bound parameters).
     db.select({ accountId: profiles.accountId, deviceId: profiles.deviceId, status: profiles.status, updatedAt: profiles.updatedAt, loggedInAt: profiles.loggedInAt, username: accounts.username }).from(profiles)
       .leftJoin(accounts, and(eq(accounts.id, profiles.accountId), eq(accounts.ownerUserId, owner))).where(eq(profiles.ownerUserId, owner)),
-    db.select({ id: jobs.id, kind: jobs.kind, accountId: jobs.accountId, state: jobs.state, error: jobs.error, result: jobs.result, createdAt: jobs.createdAt, deviceId: jobs.deviceId, username: accounts.username })
+    db.select({ id: jobs.id, kind: jobs.kind, accountId: jobs.accountId, state: jobs.state, error: jobs.error, result: jobs.result, step: jobs.step, createdAt: jobs.createdAt, deviceId: jobs.deviceId, username: accounts.username })
       .from(jobs).leftJoin(accounts, and(eq(accounts.id, jobs.accountId), eq(accounts.ownerUserId, owner)))
       .where(and(eq(jobs.ownerUserId, owner), gt(jobs.createdAt, now() - 86400), inArray(jobs.kind, ['open', 'close', 'hide', 'feed', 'register'])))
       .orderBy(desc(jobs.createdAt)).limit(300),
@@ -720,6 +720,12 @@ export async function sync(device: Device, b: Record<string, unknown>) {
   for (const r of reports) {
     const job = jobById.get(String(r.jobId));
     if (!job || finished.has(job.id)) continue;
+    // Where the window's login / sign-up is (agent 1.0.33+): kept on the job for the web.
+    if (isRecord(r.step) && typeof r.step.name === 'string' && /^[a-z_]{2,20}$/.test(r.step.name)) {
+      const detail = typeof r.step.detail === 'string' ? r.step.detail.slice(0, 120) : undefined;
+      await db.update(jobs).set({ step: JSON.stringify({ name: r.step.name, ...(detail ? { detail } : {}), at: now() }) }).where(eq(jobs.id, job.id));
+      continue;
+    }
     // The real @handle seen after the agent logged in with this account's own credentials (the
     // saved username was a stale handle TikTok no longer knows) → correct the account's username,
     // unless another account of this owner already uses it.

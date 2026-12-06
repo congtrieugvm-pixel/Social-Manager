@@ -44,6 +44,8 @@ export const browserRegistrations = sqliteTable('browser_registrations', {
 export const browserJobs = sqliteTable("browser_jobs", {
   result: text('result'),
   payload: text('payload'),
+  /** Login / sign-up step while the window opens: JSON {name, detail?, at}. */
+  step: text('step'),
   id: text("id").primaryKey(), ownerUserId: integer("owner_user_id").notNull(), deviceId: text("device_id").notNull(),
   kind: text("kind").notNull(), accountId: integer("account_id"), proxyId: integer("proxy_id"),
   configKey: text("config_key"), autofill: integer("autofill").notNull().default(1),

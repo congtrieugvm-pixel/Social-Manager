@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loginUntilDone, watchVerification, registerAccount, SIGNUP_URL } from '../dist/login.js';
+import { loginUntilDone, watchVerification, registerAccount, SIGNUP_URL, acceptTerms, onLoginProgress } from '../dist/login.js';
 import { base32, totp } from '../dist/totp.js';
 
 const LOGIN = 'https://www.tiktok.com/login/phone-or-email/email';
@@ -126,4 +126,16 @@ test('sign-up: hands off while the CAPTCHA is up, stops on "already registered",
   // A closed window stops it.
   await assert.rejects(registerAccount(page, 'me@hotmail.com', 'x', () => { throw new Error('INTERRUPTED'); }, undefined, 1000, 5), /INTERRUPTED/);
   assert.ok(SIGNUP_URL.includes('/signup/') && SIGNUP_URL.includes('lang=en'));
+});
+test('"Terms and Conditions": ticks "Agree to all", then Continue — and reports the step', async () => {
+  const st = { agreed: false, continued: false, steps: [] };
+  const page = {
+    getByText: re => ({ all: async () => (re.test('Agree to all') ? [{ isVisible: async () => true, click: async () => { st.agreed = true; } }] : []) }),
+    getByRole: () => ({ first: () => ({ isEnabled: async () => st.agreed, click: async () => { st.continued = true; } }) }),
+  };
+  onLoginProgress(page, (name) => st.steps.push(name));
+  assert.equal(await acceptTerms(page), true);
+  assert.ok(st.agreed && st.continued); assert.deepEqual(st.steps, ['terms']);
+  const none = { getByText: () => ({ all: async () => [] }), getByRole: () => ({ first: () => ({}) }) };
+  assert.equal(await acceptTerms(none), false);
 });

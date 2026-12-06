@@ -485,6 +485,10 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     assert.ok(claim.password && claim.password.length >= 8 && /[!@#$%]/.test(claim.password) && /\d/.test(claim.password));
     assert.ok(claim.profileId, 'a fresh browser profile');
     assert.equal(row('browser_registrations').find(r => r.account_id === reg3.id).state, 'opened');
+    // While it works, the agent reports the step; the web reads it from the job.
+    await s.sync(device, { runId: 'reg', capacity: 1, knownJobs: [claim.id], reports: [{ jobId: claim.id, step: { name: 'code_wait' } }, { jobId: claim.id, step: { name: 'Bad Name!' } }] });
+    assert.equal(JSON.parse(row('browser_jobs').find(j => j.id === claim.id).step).name, 'code_wait', 'junk step names are ignored');
+    assert.equal(JSON.parse((await s.browserState(1)).jobs.find(j => j.id === claim.id).step).name, 'code_wait');
     // The user finished signing up: the agent reports the real @handle.
     await s.sync(device, { runId: 'reg', capacity: 1, knownJobs: [claim.id], reports: [{ jobId: claim.id, profileId: claim.profileId, status: 'logged_in' }, { jobId: claim.id, handle: 'newcreator.01' }] });
     assert.equal(row('accounts').find(a => a.id === reg3.id).username, 'newcreator.01');

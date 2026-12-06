@@ -16,7 +16,24 @@ type Kind = "open" | "close" | "hide" | "feed" | "post";
 interface Device { id: string; name: string; version: string; lastSeenAt: number }
 /** loggedInAt: when this profile last signed in to TikTok (null = no saved login). */
 interface Profile { accountId: number; deviceId: string; status: string; updatedAt: number; loggedInAt?: number | null }
-interface Job { id: string; kind: string; accountId: number | null; state: string; error: string | null; result: string | null; createdAt: number }
+interface Job { id: string; kind: string; accountId: number | null; state: string; error: string | null; result: string | null; step?: string | null; createdAt: number }
+/** The login / sign-up step a window is at (agent reports it while the window opens). */
+const LOGIN_STEP_TEXT: Record<string, string> = {
+  proxy: "Kiểm tra proxy", session: "Kiểm tra đăng nhập đã lưu", login: "Đăng nhập", captcha: "Chờ bạn giải captcha",
+  code_wait: "Chờ mã email", code_resend: "Gửi lại mã email", code_typed: "Đã nhập mã", code_none: "Không nhận được mã email",
+  terms: "Đồng ý điều khoản", rejected: "TikTok từ chối", retry_wait: "Thử lại sau",
+  signup: "Mở form đăng ký", birthday: "Chọn ngày sinh", fill: "Điền email + mật khẩu", send_code: "Bấm Gửi mã",
+  next: "Bấm Next", username: "Bỏ qua đặt username", signed_in: "Đã đăng nhập",
+};
+function loginStepText(job: Job | undefined, now: number): string | null {
+  if (!job?.step) return null;
+  try {
+    const s = JSON.parse(job.step) as { name: string; detail?: string; at: number };
+    if (now - s.at > 20 * 60) return null; // stale
+    const text = LOGIN_STEP_TEXT[s.name] ?? s.name;
+    return s.detail ? `${text} · ${s.detail}` : text;
+  } catch { return null; }
+}
 interface Proxy { id: number; name: string; enabled: number; groupName?: string | null }
 interface State { now: number; owner: number; devices: Device[]; profiles: Profile[]; jobs: Job[]; proxies?: Proxy[] }
 interface HideResult { changed: number; skipped: number; message: string; status: string | null }
@@ -42,7 +59,7 @@ const ERROR_TEXT: Record<string, string> = {
   UPLOAD_FAILED: "TikTok tải video lên không được (đã tự thử lại) hoặc quá chậm — thường do mạng/proxy; video được trả lại hàng chờ để đăng lần sau",
 };
 const KIND_TEXT: Record<Kind, string> = { open: "mở trình duyệt", close: "đóng trình duyệt", hide: "ẩn bài", feed: "lướt feed", post: "đăng bài" };
-interface PostResult { posted: number; total: number; error?: string }
+interface PostResult { posted: number; total: number; error?: string; step?: string }
 function parsePost(job?: Job): PostResult | null {
   if (!job?.result) return null;
   try { return JSON.parse(job.result) as PostResult; } catch { return null; }
@@ -150,6 +167,8 @@ export function useTikTokBrowser(usernames: (id: number) => string | undefined) 
       const hasWindow = !!profile && OPEN_STATUSES.includes(profile.status);
       const r = parseHide(hide);
       const pendingJobIds = state.jobs.filter((j) => j.accountId === id && ["queued", "claimed"].includes(j.state) && j.kind !== "close").map((j) => j.id);
+      // The step of the login / sign-up in progress (from the job that is opening this window).
+      const stepText = loginStepText(state.jobs.find((j) => j.accountId === id && j.state === "running" && j.step), state.now);
       let view: AccountBrowserView | null = null;
       if (feedActive) {
         view = { tone: "warn", busy: true, hasWindow, hiding: false, feeding: true, pendingJobIds,
@@ -162,15 +181,17 @@ export function useTikTokBrowser(usernames: (id: number) => string | undefined) 
       } else if (postActive) {
         const live = postProgressText(post!.state, parsePostProgress(post!.result), postRunning && post!.state !== "running" ? 1 : 0);
         const more = postRunning && postsWaiting ? ` · +${postsWaiting} lượt chờ` : "";
+        const opening = stepText && (!pr?.step || ["window", "login"].includes(pr.step)) ? ` · ${stepText}` : "";
         view = { tone: "warn", busy: true, hasWindow, hiding: false, pendingJobIds,
-          label: (live || "Đang đăng bài") + more,
+          label: (live || "Đang đăng bài") + opening + more,
           detail: post!.state === "running" ? "Đăng trong cửa sổ của tài khoản; cửa sổ giữ mở sau khi đăng xong" : "Máy rảnh có thể mất 15 giây để nhận lệnh" };
       } else if (open && ["queued", "claimed"].includes(open.state)) {
         view = { tone: "warn", busy: true, hasWindow, hiding: false, pendingJobIds, label: "Chờ máy mở trình duyệt" };
       } else if (hasWindow) {
         view = { tone: profile!.status === "logged_in" ? "good" : profile!.status === "starting" ? "warn" : "danger", busy: profile!.status === "starting",
-          hasWindow, hiding: false, pendingJobIds, label: STATUS_LABEL[profile!.status] ?? profile!.status,
-          detail: profile!.status === "needs_verification" ? "Hoàn tất CAPTCHA/OTP trong cửa sổ trình duyệt" : undefined };
+          hasWindow, hiding: false, pendingJobIds,
+          label: (STATUS_LABEL[profile!.status] ?? profile!.status) + (stepText && profile!.status !== "logged_in" ? ` · ${stepText}` : ""),
+          detail: profile!.status === "needs_verification" ? "Hoàn tất CAPTCHA/OTP trong cửa sổ trình duyệt" : stepText ?? undefined };
       } else if (hide && r) {
         view = hide.state === "done"
           ? { tone: "good", busy: false, hasWindow, hiding: false, pendingJobIds, label: `Đã ẩn bài · ${r.changed} bài`, detail: `${r.skipped} bài vốn đã riêng tư` }

@@ -4,10 +4,10 @@ import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isIP } from 'node:net';
 import { root, siteKey, saveJson } from './storage.js';
-import { navigateAccount, observe, registerAccount, signedInHandle, watchVerification, type LoginOutcome } from './login.js';
+import { navigateAccount, observe, onLoginProgress, registerAccount, signedInHandle, watchVerification, type LoginOutcome, type LoginStep } from './login.js';
 import { personaFor, type Persona } from './human.js';
 import { ensureMailAccess, pollTikTokCode } from './maillogin.js';
-import { MAIL_CLIENT_ID } from './mailauth.js';
+import { MAIL_CLIENT_ID, GRAPH_SCOPE, refreshTokens } from './mailauth.js';
 import type { Operation } from './operation.js';
 
 export const BROWSER_BUILD = 'official/158.0.1-beta.41';
@@ -17,7 +17,7 @@ export interface MailLogin { email?: string; mailPassword?: string | null; recov
 export interface Job extends MailLogin { id: string; kind: string; ownerId: number; expiresAt: number; accountId?: number; profileId?: string; username?: string; password?: string | null; twofa?: string | null; autofill?: boolean; register?: boolean; folder?: string; caption?: string; proxy?: { server: string; username?: string; password?: string } | null; reuse?: boolean; durationMs?: number; likeRate?: number; scheduleAt?: number; scheduleAts?: Array<number | null>; deleteAfter?: boolean; shared?: boolean; auto?: boolean }
 /** A mailbox OAuth token captured during this login, to be stored on the account. */
 export interface MailCapture { refreshToken: string; clientId: string }
-export interface Report { jobId: string; profileId?: string; status?: string; done?: boolean; ip?: string; latency?: number; error?: string; mail?: MailCapture; twofaSecret?: string; hide?: { changed: number; skipped: number; scanned: number; message: string; status?: string; errorCode?: string }; feed?: { watched: number; liked: number; message: string; status?: string; errorCode?: string }; post?: { posted: number; total: number; error?: string; video?: number; step?: string; upload?: number }; handle?: string; login?: string }
+export interface Report { step?: { name: string; detail?: string }; jobId: string; profileId?: string; status?: string; done?: boolean; ip?: string; latency?: number; error?: string; mail?: MailCapture; twofaSecret?: string; hide?: { changed: number; skipped: number; scanned: number; message: string; status?: string; errorCode?: string }; feed?: { watched: number; liked: number; message: string; status?: string; errorCode?: string }; post?: { posted: number; total: number; error?: string; video?: number; step?: string; upload?: number }; handle?: string; login?: string }
 export interface Session { context: BrowserContext; job: Job; persona: Persona; inspect: () => Promise<string>; close: () => Promise<void>; login?: LoginOutcome; mailCapture?: MailCapture; handle?: string }
 /** The account's one window: every job works in its first open page, so no extra windows pop up
  *  (in Camoufox/Firefox a new page is a new window). A new page only if the window has none. */
@@ -44,7 +44,7 @@ export async function checkProxy(job: Job, operation: Operation) {
   const browser = await Camoufox({ headless: true, browser: BROWSER_BUILD, proxy: job.proxy, geoip: true });
   try { await operation.own(() => browser.close()); operation.check(); return await check(await browser.newContext()); } finally { await browser.close(); }
 }
-export async function openSession(origin: string, job: Job, operation: Operation): Promise<Session> {
+export async function openSession(origin: string, job: Job, operation: Operation, onStep?: (step: LoginStep, detail?: string) => void): Promise<Session> {
   operation.check();
   if (!job.profileId || !/^[a-f0-9-]{36}$/.test(job.profileId)) throw new Error('PROFILE_BUSY');
   const dir = join(root, 'profiles', siteKey(origin, job.ownerId), job.profileId);
@@ -93,8 +93,10 @@ export async function openSession(origin: string, job: Job, operation: Operation
     operation.check();
     // The account's one window: the proxy check and TikTok both run in it (no extra window).
     const page = await mainPage(context);
+    // Each step of the login / sign-up is reported (the web shows it next to the account).
+    if (onStep) onLoginProgress(page, onStep);
     // This request uses the browser's proxy. Failure never retries without a proxy.
-    if (job.proxy) await check(context, page);
+    if (job.proxy) { onStep?.('proxy'); await check(context, page); }
     operation.check();
     // Preserve an authenticated profile's landing page. TikTok may abort the
     // requested login navigation while redirecting an already logged-in user.
@@ -109,11 +111,16 @@ export async function openSession(origin: string, job: Job, operation: Operation
       ? { email: job.email, mailPassword: job.mailPassword ?? null, recoveryEmail: job.recoveryEmail ?? null, refreshToken: job.mailRefreshToken ?? null, clientId: job.mailClientId ?? null }
       : null;
     const twofaKey = job.autofill ? job.twofa ?? null : null;
+    let mailViaGraph = false;
     const mailCode = (stillRunning: () => void) => mailAccount
       ? (async (since: number) => {
-          const access = await ensureMailAccess(context!, mailAccount, stillRunning);
+          // A mailbox whose IMAP refused once is read through Graph from then on.
+          const access = mailViaGraph && mailAccount.refreshToken && mailAccount.clientId
+            ? { accessToken: (await refreshTokens(mailAccount.refreshToken, mailAccount.clientId, GRAPH_SCOPE)).accessToken, via: 'graph' as const, tokens: undefined }
+            : await ensureMailAccess(context!, mailAccount, stillRunning);
           if (access.tokens?.refreshToken) { captured.mail = { refreshToken: access.tokens.refreshToken, clientId: mailAccount.clientId ?? MAIL_CLIENT_ID }; mailAccount.refreshToken = access.tokens.refreshToken; }
-          return pollTikTokCode(mailAccount.email, access.accessToken, since, stillRunning, undefined, access.via);
+          const toGraph = mailAccount.refreshToken && mailAccount.clientId ? async () => (await refreshTokens(mailAccount.refreshToken!, mailAccount.clientId!, GRAPH_SCOPE)).accessToken : undefined;
+          return pollTikTokCode(mailAccount.email, access.accessToken, since, stillRunning, undefined, access.via, undefined, toGraph, () => { mailViaGraph = true; });
         })
       : undefined;
     const getMailCode = mailCode(() => operation.check());

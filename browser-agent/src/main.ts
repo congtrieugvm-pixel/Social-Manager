@@ -19,7 +19,7 @@ import { startManager, openManagerWindow, ensureShortcut, readArrange, ensureBoa
 import { Glue, GLUE_SOURCE } from './glue.js';
 import { ensureAutostart, disableAutostart, EXIT_NO_RESTART } from './autostart.js';
 
-const VERSION = '1.0.32';
+const VERSION = '1.0.33';
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function api<T>(s: Pick<Settings, 'origin'> & Partial<Settings>, route: string, body: unknown): Promise<T> {
   const payload = JSON.stringify(body).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
@@ -185,7 +185,7 @@ async function run() {
       await startGate(); task.check();
       // The board is there and the glue is watching BEFORE the window appears: it goes straight in.
       await pushGlue(true).catch(() => 0);
-      const session = await openSession(s.origin, job, task); sessions.set(job.profileId!, session); openedAt.set(job.profileId!, Date.now()); scheduleArrange(true);
+      const session = await openSession(s.origin, job, task, (step, detail) => reports.set(`${job.id}:step`, { jobId: job.id, step: { name: step, ...(detail ? { detail } : {}) } })); sessions.set(job.profileId!, session); openedAt.set(job.profileId!, Date.now()); scheduleArrange(true);
       return session;
     } finally { opening--; }
   }

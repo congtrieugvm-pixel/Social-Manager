@@ -67,6 +67,26 @@ export async function acceptCookies(page: Page): Promise<boolean> {
   return true;
 }
 
+/** Where the login / sign-up is right now, for the web ("Đang mở trình duyệt · Chờ mã email").
+ *  The window's opener registers a sink for its page; the steps below report into it. */
+export type LoginStep = 'proxy' | 'session' | 'login' | 'captcha' | 'code_wait' | 'code_resend' | 'code_typed' | 'code_none' | 'terms' | 'rejected' | 'retry_wait'
+  | 'signup' | 'birthday' | 'fill' | 'send_code' | 'next' | 'username' | 'signed_in';
+const progressSinks = new WeakMap<Page, (step: LoginStep, detail?: string) => void>();
+export function onLoginProgress(page: Page, sink: (step: LoginStep, detail?: string) => void) { progressSinks.set(page, sink); }
+const step = (page: Page, name: LoginStep, detail?: string) => { try { progressSinks.get(page)?.(name, detail); } catch { /* reporting never breaks a login */ } };
+
+/** TikTok's "Terms and Conditions" consent page (Korea and other regions, at sign-up or the first
+ *  login): tick "Agree to all", then Continue. True if the page was there. */
+export async function acceptTerms(page: Page): Promise<boolean> {
+  const all = await firstVisible(page.getByText(/^\s*(agree to all|đồng ý tất cả)\s*$/i));
+  if (!all) return false;
+  step(page, 'terms');
+  const go = page.getByRole('button', { name: /^\s*(continue|tiếp tục|agree|đồng ý)\s*$/i }).first();
+  if (!(await go.isEnabled().catch(() => false))) { await all.click({ timeout: 3000 }).catch(() => {}); await sleep(700); }
+  if (await go.isEnabled().catch(() => false)) await go.click({ timeout: 3000 }).catch(() => {});
+  return true;
+}
+
 /** The email row of the verify dialog — never the "Email" tab of the login form behind it. */
 async function emailMethod(page: Page): Promise<Locator | null> {
   const masked = await firstVisible(page.getByText(MASKED_EMAIL));
@@ -135,7 +155,8 @@ export async function fillOnce(page: Page, username: string, password: string | 
   let deadline = started + 20000, codeSent = false, methodTries = 0, sendClicked = false;
   while (Date.now() < deadline) {
     await sleep(500); check();
-    if (await captchaVisible(page)) { deadline = Math.max(deadline, Math.min(started + 300000, Date.now() + 20000)); continue; }
+    if (await captchaVisible(page)) { step(page, 'captcha'); deadline = Math.max(deadline, Math.min(started + 300000, Date.now() + 20000)); continue; }
+    if (await acceptTerms(page)) { deadline = Math.max(deadline, Date.now() + 20000); continue; }
     const code = codeInput(page);
     if (await code.isVisible().catch(() => false)) {
       if (codeSent) continue;
@@ -146,13 +167,25 @@ export async function fillOnce(page: Page, username: string, password: string | 
         if (totpRemaining() < 6000) await sleep(totpRemaining() + 500); // don't type a code that expires mid-typing
         value = totp(key);
       } else if (getMailCode) {
-        // No 2FA: TikTok emailed the code. Read it from the mailbox.
-        value = await getMailCode(started).catch(() => null);
-        if (!value) return { result: 'challenge', error: 'Không lấy được mã TikTok gửi qua email. Kiểm tra hộp thư/khôi phục rồi nhập tay.' };
+        // No 2FA: TikTok emailed the code ("Verify identity"). Read it from the mailbox; if none
+        // arrived in ~90 s, press "Resend code" once and wait again.
+        step(page, 'code_wait');
+        value = await getMailCode(started).catch((e: unknown) => { if (e instanceof Error && e.message === 'INTERRUPTED') throw e; return null; });
+        if (!value) {
+          const resend = await firstVisible(page.getByText(/^\s*(resend code|gửi lại mã)\s*$/i));
+          if (resend) {
+            step(page, 'code_resend');
+            const again = Date.now();
+            await resend.click({ timeout: 5000 }).catch(() => {});
+            value = await getMailCode(again).catch((e: unknown) => { if (e instanceof Error && e.message === 'INTERRUPTED') throw e; return null; });
+          }
+        }
+        if (!value) { step(page, 'code_none'); return { result: 'challenge', error: 'Không lấy được mã TikTok gửi qua email. Kiểm tra hộp thư/khôi phục rồi nhập tay.' }; }
       } else return { result: 'challenge', error: 'TikTok hỏi mã xác minh nhưng tài khoản chưa có 2FA và chưa cấu hình đọc mã email' };
       check();
       await code.click({ timeout: 5000 }); await code.press('Control+a'); await code.press('Delete');
       await code.pressSequentially(value, { delay: 60 }); check();
+      step(page, 'code_typed', value.slice(0, 2) + '••••');
       await sleep(800);
       const next = nextButton(page);
       if (await code.isVisible().catch(() => false)) {
@@ -240,18 +273,22 @@ export async function loginUntilDone(page: Page, username: string, email: string
     if (!left.length) break;
     const name = left[n % left.length];
     if (n > 0) {
-      await sleep(pause(n, limited)); check();
+      const wait = pause(n, limited);
+      step(page, 'retry_wait', `${Math.round(wait / 1000)}s`);
+      await sleep(wait); check();
       // A fresh form for every try (TikTok may also have let the last one in meanwhile).
       await page.goto(LOGIN_URL, { timeout: 45000, waitUntil: 'domcontentloaded' }).catch(() => {});
       check(); await sleep(1500);
       if (!onLoginPage(page) && (await signedInAs(page, username, 4000)) === 'logged_in') return { result: 'logged_in', tries: n };
     }
     if (!onLoginPage(page)) { last = { result: 'no_form', error: 'TikTok không mở trang đăng nhập (bị chuyển sang trang khác).' }; continue; }
+    step(page, 'login', `lần ${n + 1} · bằng ${name === names[0] ? 'username' : 'email'}`);
     const out = await fillOnce(page, name, password, check, twofa, getMailCode).catch((e: unknown): LoginOutcome => {
       if (e instanceof Error && e.message === 'INTERRUPTED') throw e;
       return { result: 'no_form', error: 'Lỗi khi điền form đăng nhập' };
     });
     last = { ...out, ...(name !== names[0] ? { via: 'email' as const } : {}), tries: n + 1 };
+    if (out.result === 'rejected' && out.error) step(page, 'rejected', out.error.slice(0, 100));
     if (out.result === 'submitted' || out.result === 'logged_in' || out.result === 'no_password') return last;
     limited = out.result === 'rejected' && RATE_LIMITED.test(out.error ?? '');
     if (out.result === 'rejected' && WRONG_PASSWORD.test(out.error ?? '')) wrong.add(name);
@@ -279,6 +316,7 @@ export function watchVerification(context: BrowserContext, twofa: string | null,
     try {
       for (const page of context.pages()) {
         if (page.isClosed()) continue;
+        if (await acceptTerms(page)) continue;
         const box = await firstVisible(page.locator(CODE_INPUT));
         if (!box) { mailSince = 0; continue; }
         const near = await firstVisible(page.getByText(CODE_CONTEXT)) || (await box.getAttribute('autocomplete').catch(() => null)) === 'one-time-code';
@@ -297,7 +335,7 @@ export function watchVerification(context: BrowserContext, twofa: string | null,
         await box.focus().catch(() => {});
         await box.press('Control+a').catch(() => {}); await box.press('Delete').catch(() => {});
         await box.pressSequentially(value, { delay: 60 }).catch(() => {});
-        lastValue = value;
+        lastValue = value; step(page, 'code_typed', value.slice(0, 2) + '••••');
         await sleep(800);
         if (await box.isVisible().catch(() => false)) {
           const next = nextButton(page);
@@ -324,6 +362,7 @@ const onSignupPage = (page: Page) => { try { return new URL(page.url()).pathname
  *  does nothing (the user solves it). The code TikTok emails is read from the mailbox (OAuth token
  *  or password) and typed; "Create username" is skipped. Done when a signed-in @handle shows. */
 export async function registerAccount(page: Page, email: string | null, password: string | null, check = () => {}, getMailCode?: MailCodeResolver, waitMs = 30 * 60_000, everyMs = 1500): Promise<LoginOutcome & { handle?: string }> {
+  step(page, 'signup');
   await page.goto(SIGNUP_URL, { timeout: 45000, waitUntil: 'domcontentloaded' }).catch(() => {});
   check();
   const end = Date.now() + waitMs;
@@ -333,9 +372,9 @@ export async function registerAccount(page: Page, email: string | null, password
     check();
     const handle = await page.locator('[data-e2e="profile-icon"] a[href^="/@"], a[data-e2e="profile-icon"][href^="/@"], a[data-e2e="nav-profile"][href^="/@"]').first().getAttribute('href', { timeout: 800 }).catch(() => null);
     const found = handle?.match(/^\/@([^/?#]+)/)?.[1];
-    if (found) return { result: 'submitted', handle: decodeURIComponent(found) };
+    if (found) { step(page, 'signed_in', '@' + decodeURIComponent(found)); return { result: 'submitted', handle: decodeURIComponent(found) }; }
     // The CAPTCHA is the user's: touch nothing while it is up.
-    if (await signupCaptcha(page)) { await sleep(everyMs); continue; }
+    if (await signupCaptcha(page)) { step(page, 'captcha'); await sleep(everyMs); continue; }
     try {
       await signupStep(page, { email, password, birthday, getMailCode, check,
         sent: () => sentAt, markSent: () => { sentAt = Date.now(); typedCode = ''; },
@@ -368,9 +407,10 @@ interface SignupState {
 /** One step of the sign-up, depending on what the page shows now. */
 async function signupStep(page: Page, s: SignupState) {
   if (await acceptCookies(page)) return;
+  if (await acceptTerms(page)) return;
   // After "Next": the optional "Create username" step — skip it (TikTok keeps a generated one).
   const skip = await firstVisible(page.getByRole('button', { name: /^\s*(skip|bỏ qua)\s*$/i }));
-  if (skip) { await skip.click({ timeout: 5000 }); return; }
+  if (skip) { step(page, 'username'); await skip.click({ timeout: 5000 }); return; }
   if (!onSignupPage(page)) return;
   const emailBox = await firstVisible(page.locator('input[name="email"]'));
   if (!emailBox) {
@@ -391,6 +431,7 @@ async function signupStep(page: Page, s: SignupState) {
     const box = page.locator(`[role="combobox"][aria-label^="${label}"]`).first();
     if (!(await box.isVisible().catch(() => false))) continue;
     if ((await box.innerText().catch(() => label)).trim() !== label) continue; // already chosen
+    step(page, 'birthday');
     await box.click({ timeout: 5000 }); await sleep(500 + Math.random() * 400); s.check();
     const item = page.locator(option(value)).first();
     await item.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
@@ -401,6 +442,7 @@ async function signupStep(page: Page, s: SignupState) {
   const passBox = await firstVisible(page.locator('input[type="password"]'));
   for (const [box, value] of [[emailBox, s.email], [passBox, s.password]] as const) {
     if (!box || !value || (await box.inputValue().catch(() => ''))) continue;
+    step(page, 'fill');
     await box.click({ timeout: 5000 });
     await box.pressSequentially(value, { delay: 40 + Math.random() * 50 });
     await sleep(300); return;
@@ -410,10 +452,11 @@ async function signupStep(page: Page, s: SignupState) {
   const typed = codeBox ? await codeBox.inputValue().catch(() => '') : '';
   // Ask for the code (again after 3 minutes without one).
   if (!/^\d{6}$/.test(typed) && (!s.sent() || Date.now() - s.sent() > 180_000) && await send.isEnabled().catch(() => false)) {
-    await send.click({ timeout: 5000 }); s.markSent(); return;
+    step(page, 'send_code'); await send.click({ timeout: 5000 }); s.markSent(); return;
   }
   // The code TikTok emailed: read it and type it.
   if (s.sent() && codeBox && !/^\d{6}$/.test(typed) && s.getMailCode) {
+    step(page, 'code_wait');
     const code = await s.getMailCode(s.sent()).catch((e: unknown) => {
       if (e instanceof Error && e.message === 'INTERRUPTED') throw e;
       if (e instanceof Error && e.message === 'MAIL_TOKEN_DEAD') throw new Error('REGISTER:Token OAuth của mail không dùng được (hết hạn hoặc bị thu hồi) — không đọc được mã');
@@ -422,14 +465,14 @@ async function signupStep(page: Page, s: SignupState) {
     s.check();
     if (code && code !== s.typed() && !(await signupCaptcha(page))) {
       await codeBox.click({ timeout: 5000 }); await codeBox.press('Control+a').catch(() => {}); await codeBox.press('Delete').catch(() => {});
-      await codeBox.pressSequentially(code, { delay: 60 + Math.random() * 40 }); s.markTyped(code);
+      await codeBox.pressSequentially(code, { delay: 60 + Math.random() * 40 }); s.markTyped(code); step(page, 'code_typed', code.slice(0, 2) + '••••');
     }
     return;
   }
   // All filled: Next (again if nothing happened for a while).
   const next = page.locator('button[type="submit"]').first();
   if (/^\d{6}$/.test(typed) && (!s.next() || Date.now() - s.next() > 25_000) && await next.isEnabled().catch(() => false)) {
-    await next.click({ timeout: 5000 }); s.markNext();
+    step(page, 'next'); await next.click({ timeout: 5000 }); s.markNext();
   }
 }
 /** The @handle TikTok shows as signed in (nav profile link), or null if none within `ms`. */
@@ -465,6 +508,7 @@ export async function navigateAccount(page: Page, hasSession: boolean, username:
   // go straight to the login form (visiting home first let its redirect to /explore abort the
   // login navigation, which left the window on /explore with no form).
   if (hasSession) {
+    step(page, 'session');
     await page.goto(HOME_URL, { timeout: 45000, waitUntil: 'domcontentloaded' }).catch(() => {});
     check();
     const status = await signedInAs(page, username, 8000);
