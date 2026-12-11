@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { AtSign, ChevronDown, Clapperboard, EyeOff, Globe, Loader2, Monitor, Pencil, Play, Send, ShieldCheck, Shuffle, Square } from "lucide-react";
+import { AtSign, ChevronDown, Clapperboard, Download, EyeOff, Globe, Loader2, Monitor, Pencil, Play, Send, ShieldCheck, Shuffle, Square } from "lucide-react";
 import { postJson, safeJson } from "@/lib/req-body";
 import { confirmDialog, notify } from "./notify";
 import { PostDialog } from "./post-dialog";
 import { parsePostProgress, postProgressText } from "@/lib/post-progress";
+import { AGENT_RELEASE, agentOutdated } from "@/lib/agent-release";
 
 // Browser actions for the TikTok accounts table: open the account's Camoufox
 // window on a connected Windows machine, close it, or "Ẩn bài" (switch every
@@ -335,7 +336,14 @@ export function BrowserBulkActions({ browser, ids }: { browser: TikTokBrowser; i
         <Link href="/browser" className="tb-device offline" title="Mở Quản lý trình duyệt để kết nối máy Windows">
           <Monitor size={14} aria-hidden="true" /> Chưa có máy online
         </Link>
-      ) : online.length > 1 || (deviceId && !device) ? (
+      ) : null}
+      {noMachine || (device && agentOutdated(device.version)) ? (
+        <a className="tb-device tb-download" href={AGENT_RELEASE.url} rel="noopener"
+          title={noMachine ? "Tải chương trình Windows, giải nén, mở Setup.vbs và đăng nhập bằng tài khoản website" : `Máy đang chạy v${device!.version} — tải bản ${AGENT_RELEASE.version}, chạy Stop.cmd, giải nén đè rồi mở Setup.vbs`}>
+          <Download size={14} aria-hidden="true" />{noMachine ? "Tải chương trình Windows" : `Có bản mới ${AGENT_RELEASE.version}`}
+        </a>
+      ) : null}
+      {noMachine ? null : online.length > 1 || (deviceId && !device) ? (
         <label className="tb-device">
           <span className={`tb-dot${device ? " on" : ""}`} aria-hidden="true" />
           <select aria-label="Máy Windows chạy trình duyệt" value={device ? deviceId : ""} onChange={(e) => setDeviceId(e.target.value)}>

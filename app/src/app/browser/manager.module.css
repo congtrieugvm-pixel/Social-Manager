@@ -172,3 +172,13 @@
 .threadCurrent { border-color:var(--accent); }
 .threadHint { font-size:11px; color:var(--muted); margin:0 0 16px; }
 .rowActions { display:flex; gap:6px; justify-content:flex-end; }
+
+/* "Tải chương trình Windows" */
+.download { display: grid; gap: 12px; }
+.downloadHead { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 14px; }
+.downloadHead h2 { margin: 0; }
+.downloadHead p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+.steps { margin: 0; padding-left: 22px; display: grid; gap: 4px; font-size: 13.5px; }
+.hash { word-break: break-all; font-size: 11px; }
+.update { color: var(--accent, #0f7b5f); font-weight: 600; }
+@media (max-width: 640px) { .downloadHead { grid-template-columns: auto 1fr; } .downloadHead .btn { grid-column: 1 / -1; justify-content: center; } }

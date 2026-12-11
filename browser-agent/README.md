@@ -1,36 +1,45 @@
-# Social Manager Browser (Windows x64)
+# Social Manager Browser — chương trình Windows
 
-1. Giải nén gói vào thư mục cố định rồi mở `Setup.vbs`. Cửa sổ có ô **Tài khoản**, **Mật khẩu** và nút **Đăng nhập**. Dùng tài khoản Social Manager trên website.
-2. Bấm **Đăng nhập**. Setup tự cài Camoufox và chạy kết nối nền. Lần đầu cần tải khoảng 1,4 GB. Nếu tải lỗi, bấm Đăng nhập để thử lại.
-3. Khi cửa sổ báo **Đã kết nối**, máy đã sẵn sàng trên website. Có thể đóng cửa sổ Setup và mở tài khoản TikTok từ website. Chương trình giữ kết nối nền sau khi đóng Setup. Mật khẩu chỉ dùng để xác thực. Token thiết bị được bảo vệ bằng DPAPI.
-4. Dùng `Stop.cmd` để dừng và đóng cửa sổ do chương trình quản lý. Khi máy mất liên lạc quá 90 giây, chương trình yêu cầu đóng các phiên đang chạy. Không tắt máy cưỡng bức khi hồ sơ đang ghi dữ liệu.
+Chương trình chạy trên máy Windows của bạn để website Social Manager mở trình duyệt TikTok cho từng tài khoản (mỗi tài khoản một hồ sơ trình duyệt riêng, giữ đăng nhập), đăng bài, ẩn bài, lướt feed, đổi username, đăng ký tài khoản… Mọi lệnh bấm trên website, máy này thực hiện.
 
-Mã nguồn chạy với Node >=22.15: `npm ci`, `npm run build`, `npm run setup`, `npm start`. Gói Windows kèm Node, người dùng không cần npm/Python.
+## Cần có
 
-## Dữ liệu và khôi phục
+- Windows 10 hoặc 11, 64-bit.
+- Khoảng 2 GB trống (trình duyệt tải lần đầu khoảng 1,4 GB).
+- Microsoft Edge (có sẵn trên Windows) — dùng cho bảng Browser Manager.
+- Tài khoản đăng nhập website Social Manager.
 
-Token được bảo vệ bằng DPAPI CurrentUser. Cấu hình, nhật ký ID lệnh và hồ sơ ở `%LOCALAPPDATA%\SocialManagerBrowser`, ngoài thư mục cài đặt. Cookie không gửi lên website. Chương trình chỉ nhận kết nối HTTPS; HTTP chỉ dành cho localhost khi phát triển. Không chia sẻ thư mục dữ liệu này.
+## Cài đặt
 
-Mỗi hồ sơ có khóa `session.lock`. Sau sự cố, chương trình không tự xóa khóa hoặc dừng Firefox khác. Nếu gặp `PROFILE_BUSY`, đóng cửa sổ Camoufox tương ứng và kiểm tra Task Manager. Chỉ khi chắc chắn mọi tiến trình dùng hồ sơ đã dừng mới xóa `session.lock` của hồ sơ đó, hoặc tạo hồ sơ mới trên website (cần đăng nhập lại). Không xóa khóa Firefox trong thư mục `data`.
+1. Giải nén file ZIP vào một thư mục cố định, ví dụ `D:\SocialManagerBrowser` (đừng chạy thẳng trong file ZIP, đừng để ở thư mục Tải xuống rồi xóa).
+2. Mở **Setup.vbs**. Nhập tài khoản và mật khẩu website, bấm **Đăng nhập**.
+3. Đợi tới khi cửa sổ báo **Đã kết nối** (lần đầu tải trình duyệt khoảng 1,4 GB, có thể mất vài phút). Đóng cửa sổ Setup.
 
-Mỗi máy tối đa 3 cửa sổ, mở cách nhau ít nhất 2 giây. Lệnh chờ hết hạn sau 10 phút. Hủy hàng đợi không đóng cửa sổ đã mở. Ngắt máy hoặc chuyển/xóa tài khoản sẽ thu hồi quyền chạy.
+Xong. Máy hiện ở website, mục **Quản lý trình duyệt › Máy Windows**. Chương trình tự chạy mỗi khi bật máy, và có lối tắt **Browser Manager** trên Desktop để xem các trình duyệt đang mở.
 
-## Proxy và đăng nhập
+## Cập nhật bản mới
 
-HTTP/HTTPS và SOCKS5 không xác thực được nhận; SOCKS5 có xác thực bị từ chối. Mọi proxy cần kiểm chứng bằng endpoint thực trên máy Windows. Proxy/GeoIP lỗi sẽ dừng mở, không chuyển sang trực tiếp. Kiểm tra IP qua HTTPS api.ipify.org. Giữ nguyên proxy khi phiên đang chạy; thay đổi áp dụng lần mở kế tiếp.
+Website báo **Có bản mới** khi máy đang chạy bản cũ.
 
-Mật khẩu chỉ được điền và gửi tối đa một lần khi nhận diện chính xác form. CAPTCHA/OTP do người dùng hoàn tất. Nếu TikTok đổi DOM, thao tác tay; trạng thái chỉ được xác nhận khi đọc được liên kết hồ sơ của người dùng hiện tại và username khớp. Không suy ra đăng nhập từ cookie.
+1. Chạy **Stop.cmd** trong thư mục cũ (dừng chương trình, đóng các trình duyệt).
+2. Tải bản mới từ website, giải nén **đè lên cùng thư mục**.
+3. Mở **Setup.vbs** và đăng nhập lại. Máy được nhận lại như cũ — hồ sơ trình duyệt và đăng nhập TikTok đã lưu vẫn giữ nguyên.
 
-Phiên bản khóa: camoufox 0.5.9, playwright-core 1.62.0, browser official/158.0.1-beta.41. Fingerprint preset được lưu riêng theo hồ sơ; không tự đổi preset khi nâng cấp. Cần kiểm chứng lại danh tính và dữ liệu phiên sau nâng cấp.
+## Dừng / gỡ
 
-## Phát hành và kiểm chứng
+- **Stop.cmd**: dừng chương trình và đóng các trình duyệt nó mở.
+- Gỡ hẳn: chạy Stop.cmd, xóa thư mục chương trình, và (nếu muốn xóa cả hồ sơ trình duyệt) xóa thư mục `%LOCALAPPDATA%\SocialManagerBrowser`.
 
-## Đăng video từ thư mục (1.0.3)
+## Dữ liệu và bảo mật
 
-Trong trang Proxy & trình duyệt, chọn một tài khoản để gán thư mục riêng hoặc chọn nhiều tài khoản/nhóm để gán thư mục chung trên máy Windows đã kết nối. Bấm Gán thư mục rồi mở và xác minh phiên TikTok. Bấm Đăng video tiếp theo để mỗi tài khoản đăng một video chưa dùng, theo thứ tự tên file. Hỗ trợ MP4/MOV/WebM. Nội dung để trống sẽ dùng tên file. Mỗi lượt tối đa 20 tài khoản.
+- Hồ sơ trình duyệt, đăng nhập TikTok đã lưu và cấu hình nằm ở `%LOCALAPPDATA%\SocialManagerBrowser`, ngoài thư mục cài đặt — cập nhật không làm mất. Không chia sẻ thư mục này.
+- Mật khẩu website chỉ dùng một lần để ghép máy; mã thiết bị được Windows mã hóa (DPAPI). Cookie TikTok không gửi lên website.
+- Gói kèm Node.js chính thức (đã kiểm SHA-256) — không cần cài thêm gì. `SHA256SUMS` liệt kê mã kiểm tra từng file.
 
-Kết quả cần kiểm tra thêm trên TikTok Studio thật. Khi form/nhận diện tài khoản thay đổi, chương trình giữ tab để thao tác tay. Nếu kết quả đăng chưa xác nhận, file được giữ trong nhật ký tại `%LOCALAPPDATA%\SocialManagerBrowser\posting` để tránh tự gửi lại. File lỗi trước khi đăng cũng cần xem xét thủ công trước khi cho phép thử lại. Đóng cửa sổ trên web sẽ ngừng luồng đang xử lý ở lần nhận lệnh tiếp theo. Không xóa/di chuyển video nguồn.
+## Gặp lỗi
 
-`npm run package` tạo ZIP với Node Windows x64 24.14.1 (kiểm SHA-256 từ nodejs.org), dependency production từ lockfile, mã biên dịch và các launcher cho Windows. Gói không chứa `.env`, DB, token hay hồ sơ. `SHA256SUMS` liệt kê từng file; thông tin phát hành ghi riêng cạnh ZIP.
+- **Setup báo tải trình duyệt thất bại**: kiểm tra mạng, bấm Đăng nhập lại để thử tiếp.
+- **Website báo máy offline**: mở lại Setup.vbs và đăng nhập (chương trình có thể đã bị dừng).
+- **Báo hồ sơ đang bận (PROFILE_BUSY)**: đóng cửa sổ Camoufox của tài khoản đó rồi thử lại.
 
-Đây là bản thử nghiệm chưa ký số, chưa tự cập nhật, chưa tự khởi động cùng Windows. Thay thư mục chương trình để nâng cấp sau khi Stop. Xem `plans/2026-11-15-camoufox-implementation.md` trong repository để biết phạm vi kiểm thử thực tế. Chưa coi fixture là bằng chứng đăng nhập TikTok thật hay tương thích mọi proxy.
+Người phát triển: mã nguồn chạy với Node ≥ 22.15 — `npm ci`, `npm run build`, `npm run setup`, `npm start`; `npm run package` tạo gói ZIP phát hành.

@@ -1,9 +1,11 @@
 {
   "name": "social-manager-browser",
-  "version": "1.0.13",
+  "version": "1.0.34",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.15" },
+  "engines": {
+    "node": ">=22.15"
+  },
   "scripts": {
     "build": "tsc && node scripts/copy-studio.mjs",
     "start": "node dist/main.js",
@@ -12,6 +14,12 @@
     "test": "node --test tests/*.test.mjs",
     "package": "node scripts/package.mjs"
   },
-  "dependencies": { "camoufox": "0.5.9", "playwright-core": "1.62.0" },
-  "devDependencies": { "@types/node": "24.10.1", "typescript": "5.9.3" }
+  "dependencies": {
+    "camoufox": "0.5.9",
+    "playwright-core": "1.62.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
 }

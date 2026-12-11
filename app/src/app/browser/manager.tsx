@@ -1,11 +1,12 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Monitor, Shield, Play, Send, Users, History, Search, RefreshCw, FolderOpen, Plus, X, CheckCircle2, AlertCircle, EyeOff, AppWindow, UserPlus } from 'lucide-react';
+import { Monitor, Shield, Play, Send, Users, History, Search, RefreshCw, FolderOpen, Plus, X, CheckCircle2, AlertCircle, EyeOff, AppWindow, UserPlus, Download } from 'lucide-react';
 import { confirmDialog } from '@/app/_components/notify';
 import { postJson, safeJson } from '@/lib/req-body';
 import type { dashboard } from '@/lib/browser-service';
 import styles from './manager.module.css';
+import { AGENT_RELEASE, agentOutdated } from '@/lib/agent-release';
 import WindowsPanel from './windows-panel';
 
 type Data = Awaited<ReturnType<typeof dashboard>>;
@@ -433,8 +434,21 @@ export default function BrowserManager() {
     </div>
 
     <div hidden={section !== 'devices'}>
+      <section className={`${styles.panel} ${styles.download}`}>
+        <div className={styles.downloadHead}>
+          <div className={styles.deviceIcon}><Download size={22} /></div>
+          <div><h2>Tải chương trình Windows</h2><p>Social Manager Browser {AGENT_RELEASE.version} · Windows 10/11 64-bit · {(AGENT_RELEASE.size / 1048576).toFixed(0)} MB · phát hành {new Date(AGENT_RELEASE.date).toLocaleDateString('vi-VN')}</p></div>
+          <a className="btn btn-primary" href={AGENT_RELEASE.url} rel="noopener"><Download size={16} />Tải về (.zip)</a>
+        </div>
+        <ol className={styles.steps}>
+          <li><b>Giải nén</b> file ZIP vào một thư mục cố định (ví dụ <code>D:\SocialManagerBrowser</code>).</li>
+          <li>Mở <b>Setup.vbs</b>, đăng nhập bằng tài khoản website này.</li>
+          <li>Đợi báo <b>Đã kết nối</b> — lần đầu tải trình duyệt khoảng 1,4 GB. Máy sẽ hiện ở danh sách bên dưới và tự chạy mỗi khi bật máy.</li>
+        </ol>
+        <small className={styles.hint}>Cập nhật: chạy <code>Stop.cmd</code>, giải nén bản mới đè vào cùng thư mục, mở lại <code>Setup.vbs</code> — máy và hồ sơ trình duyệt giữ nguyên. Cần Microsoft Edge (có sẵn trên Windows). SHA-256: <code className={styles.hash}>{AGENT_RELEASE.sha256}</code> · <a href={AGENT_RELEASE.page} rel="noopener">ghi chú phát hành</a></small>
+      </section>
       <section className={styles.panel}><div className={styles.sectionHeading}><div><h2>Máy Windows</h2><p>{online.length} online · {availableDevices.length} máy đã ghép</p></div></div>
-        {availableDevices.map(device => <div key={device.id} className={styles.device}><div className={styles.deviceIcon}><Monitor size={22} /></div><div className={styles.deviceInfo}><b>{device.name}</b><small>Windows · v{device.version}</small><small>Lần kết nối gần nhất · {new Date(device.lastSeenAt * 1000).toLocaleString('vi-VN')}</small></div><Badge tone={online.some(item => item.id === device.id) ? 'good' : 'warn'}>{online.some(item => item.id === device.id) ? 'Online' : 'Offline'}</Badge><button className="btn btn-quiet" disabled={busy} onClick={async () => { if (await confirmDialog({ title: 'Ngắt kết nối máy', message: `Ngắt ${device.name}? Các phiên sẽ đóng khi máy nhận thu hồi hoặc hết quyền chạy trong 90 giây.`, confirmLabel: 'Ngắt kết nối', danger: true })) void act('devices/revoke', { id: device.id }); }}>Ngắt kết nối</button></div>)}
+        {availableDevices.map(device => <div key={device.id} className={styles.device}><div className={styles.deviceIcon}><Monitor size={22} /></div><div className={styles.deviceInfo}><b>{device.name}</b><small>Windows · v{device.version}{agentOutdated(device.version) && <> · <a className={styles.update} href={AGENT_RELEASE.url} rel="noopener">Có bản mới {AGENT_RELEASE.version} — tải về</a></>}</small><small>Lần kết nối gần nhất · {new Date(device.lastSeenAt * 1000).toLocaleString('vi-VN')}</small></div><Badge tone={online.some(item => item.id === device.id) ? 'good' : 'warn'}>{online.some(item => item.id === device.id) ? 'Online' : 'Offline'}</Badge><button className="btn btn-quiet" disabled={busy} onClick={async () => { if (await confirmDialog({ title: 'Ngắt kết nối máy', message: `Ngắt ${device.name}? Các phiên sẽ đóng khi máy nhận thu hồi hoặc hết quyền chạy trong 90 giây.`, confirmLabel: 'Ngắt kết nối', danger: true })) void act('devices/revoke', { id: device.id }); }}>Ngắt kết nối</button></div>)}
         {data && !availableDevices.length && <div className={styles.empty}><Monitor size={30} /><b>Chưa có máy kết nối</b></div>}
       </section>
     </div>
