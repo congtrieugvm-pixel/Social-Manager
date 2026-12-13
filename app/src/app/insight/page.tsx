@@ -5,8 +5,8 @@ import { encodeBodyHeader } from "@/lib/req-body";
 import { LineChart, Sparkline, ddmm, type DayPoint } from "./charts";
 import { ContentTab } from "./content-tab";
 import { AutoCommentTab } from "./autocomment-tab";
-import { confirmDialog, promptDialog } from "@/app/_components/notify";
-import { Plus, RefreshCw, Settings, X } from "lucide-react";
+import { confirmDialog, notify, promptDialog } from "@/app/_components/notify";
+import { Copy, Plus, RefreshCw, Settings, X } from "lucide-react";
 import { SkeletonCard } from "@/app/_components/skeleton";
 import { DensityToggle } from "@/app/_components/density-toggle";
 
@@ -87,6 +87,20 @@ async function runPool<T>(items: T[], limit: number, fn: (item: T) => Promise<vo
 }
 
 type ApiResult<T> = { ok: boolean; status: number; data: T & { error?: string } };
+
+/** "Copy token": the full token is fetched only now (the list carries just a preview) and goes
+ *  straight to the clipboard, never onto the screen. */
+async function copyToken(t: { id: number; label: string }) {
+  const r = await api<{ token: string }>(`/api/insight/tokens/${t.id}/reveal`);
+  if (!r.ok || !r.data.token) { notify.error(r.data.error || "Không lấy được token"); return; }
+  try { await navigator.clipboard.writeText(r.data.token); notify.success(`Đã copy token “${t.label}”`); }
+  catch { notify.error("Trình duyệt chặn copy — hãy cho phép quyền clipboard rồi thử lại"); }
+}
+/** The tokens a page is read through, by name — the one that last read its Reach first. */
+function pageTokenNames(tokenIds: number[], tokenById: Map<number, { label: string }>, via?: string | null): string[] {
+  const names = tokenIds.map((id) => tokenById.get(id)?.label ?? `Token #${id}`);
+  return via && names.includes(via) ? [via, ...names.filter((n) => n !== via)] : names;
+}
 
 async function api<T>(url: string, init?: { method?: string; body?: unknown }): Promise<ApiResult<T>> {
   try {
@@ -473,6 +487,7 @@ export default function InsightPage() {
 
   // A remembered group that no longer exists falls back to "all".
   const groupById = useMemo(() => new Map(groups.map((g) => [g.id, g])), [groups]);
+  const tokenById = useMemo(() => new Map((tokens ?? []).map((t) => [t.id, t])), [tokens]);
   const effectiveFilter: Filter = typeof filter === "number" && !groupById.has(filter) && groups.length > 0 ? "all" : filter;
 
   const counts = useMemo(() => {
@@ -1054,7 +1069,7 @@ export default function InsightPage() {
                               <a className="m-title" href={`https://facebook.com/${x.page.id}`} target="_blank" rel="noreferrer">
                                 {x.page.name}
                               </a>
-                              <span className="m-meta">{x.data?.via ?? x.page.id}</span>
+                              <span className="m-meta">{pageTokenNames(x.page.tokenIds, tokenById, x.data?.via)[0] ?? x.page.id}</span>
                             </span>
                             <span className="m-figure">
                               <b>{range === "today" && x.r?.todayPending ? "—" : fmt(x.reach)}</b>
@@ -1161,9 +1176,15 @@ export default function InsightPage() {
                             <td>
                               {x.r && range !== "today" ? <Sparkline points={x.r.daily} /> : <span style={{ color: "var(--dim)" }}>—</span>}
                             </td>
-                            <td className="insight-ellipsis" style={{ fontSize: 12, color: "var(--muted)", maxWidth: 120 }} title={x.data ? `${x.data.via ?? ""} · ${x.data.metric ?? ""}` : ""}>
-                              {x.data?.via ?? "—"}
-                            </td>
+                            {(() => {
+                              const names = pageTokenNames(x.page.tokenIds, tokenById, x.data?.via);
+                              return (
+                                <td className="insight-ellipsis" style={{ fontSize: 12, color: "var(--muted)", maxWidth: 150 }}
+                                  title={names.length ? `Quản lý bằng: ${names.join(", ")}${x.data?.metric ? ` · đọc Reach: ${x.data.via ?? ""} (${x.data.metric})` : ""}` : ""}>
+                                  {names[0] ?? "—"}{names.length > 1 ? <span className="chip" style={{ marginLeft: 4, fontSize: 10, padding: "0 5px" }}>+{names.length - 1}</span> : null}
+                                </td>
+                              );
+                            })()}
                             <td>
                               <span className={`pill${x.status.tone === "ok" ? " ok" : x.status.tone === "err" ? " err" : ""}`} title={x.status.title}>
                                 {x.status.label}
@@ -1668,6 +1689,7 @@ function TokenManager({
   const [open, setOpen] = useState<Set<number>>(new Set());
   const [filter, setFilter] = useState("");
   const groupById = new Map(groups.map((g) => [g.id, g]));
+  const tokenById = new Map(tokens.map((t) => [t.id, t]));
 
   function toggle(id: number) {
     setOpen((prev) => {
@@ -1788,6 +1810,9 @@ function TokenManager({
                       </div>
                     </div>
                     <span className="chip">{t.kind === "page" ? "Page token" : "User token"}</span>
+                    <button className="btn" style={{ padding: "3px 8px", fontSize: 12 }} onClick={() => void copyToken(t)} title="Copy toàn bộ token vào clipboard">
+                      <Copy size={13} aria-hidden="true" /> Copy token
+                    </button>
                     <span className="mono" style={{ fontSize: 11, color: "var(--muted)", whiteSpace: "nowrap" }}>
                       {own.length} Trang
                     </span>
@@ -1820,7 +1845,7 @@ function TokenManager({
                                     </div>
                                     <div className="mono" style={{ fontSize: 12, color: "var(--dim)" }}>
                                       {p.id}
-                                      {p.tokenIds.length > 1 ? ` · đọc được qua ${p.tokenIds.length} token` : ""}
+                                      {p.tokenIds.length > 1 ? ` · cũng qua: ${pageTokenNames(p.tokenIds.filter((id) => id !== t.id), tokenById).join(", ")}` : ""}
                                     </div>
                                   </td>
                                   <td className="right">
