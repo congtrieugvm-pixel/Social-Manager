@@ -79,7 +79,10 @@ export const API_ROUTES: ApiRoute[] = [
   { area: "insight", path: "insight/reach-batch", load: () => import("@/app/api/insight/reach-batch/route"), methods: { POST: "Reach nhiều Trang. body: {pages: [{pageId, tokens: [id token]}]}" } },
   { area: "insight", path: "insight/posts-batch", load: () => import("@/app/api/insight/posts-batch/route"), methods: { POST: "Bài viết gần đây nhiều Trang. body: {pages: [{pageId, tokens}]}" } },
   { area: "insight", path: "insight/publish", load: () => import("@/app/api/insight/publish/route"), methods: { POST: "Đăng / hẹn giờ bài lên Trang (công khai — xác nhận trước). Nên dùng tool publish_to_pages" } },
-  { area: "insight", path: "insight/groups", load: () => import("@/app/api/insight/groups/route"), methods: { GET: "Nhóm Trang", POST: "Thêm nhóm Trang. body: {name, color?}" } },
+  { area: "insight", path: "media", load: () => import("@/app/api/media/route"), methods: {
+    GET: "Ảnh đã tải lên để đăng bài (48 giờ). Tải ảnh mới: tool create_image_upload_link",
+    DELETE: "Xoá ảnh đã tải. query: id" } },
+  { area: "insight", path: "insight/groups",load: () => import("@/app/api/insight/groups/route"), methods: { GET: "Nhóm Trang", POST: "Thêm nhóm Trang. body: {name, color?}" } },
   { area: "insight", path: "insight/groups/[id]", load: () => import("@/app/api/insight/groups/[id]/route"), methods: { PATCH: "Sửa nhóm Trang. body: {name?, color?}", DELETE: "Xóa nhóm Trang" } },
   { area: "insight", path: "insight/assign", load: () => import("@/app/api/insight/assign/route"), methods: { POST: "Gán Trang vào nhóm. body: {pageIds, groupId (null = bỏ nhóm)}" } },
   { area: "insight", path: "insight/autocomment", load: () => import("@/app/api/insight/autocomment/route"), methods: { GET: "Các luật tự bình luận", POST: "Thêm luật. body: {targetType: 'page'|'group', targetId, comments: [..], enabled?}" } },

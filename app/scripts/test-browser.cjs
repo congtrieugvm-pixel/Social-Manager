@@ -664,6 +664,62 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     // Admin-only routes keep their check: a normal user gets 403.
     assert.equal((await api(1, 'GET', 'admin/users')).status, 403);
   });
+  await test('Tải ảnh lên: real images only, pieces round-trip, public URL, upload link, owner-only ids, expiry, MCP tools', async () => {
+    const ms = load('src/lib/media-store.ts');
+    const auth = load('src/lib/auth.ts');
+    const media = load('src/app/api/media/route.ts');
+    const serve = load('src/app/api/media/[id]/route.ts');
+    const origin = 'https://site.test';
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200, 1)]);
+    // A 2.5 MB "JPEG": more than one stored piece.
+    const big = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), require('node:crypto').randomBytes(2_500_000)]);
+    assert.equal(ms.sniffImage(png), 'image/png'); assert.equal(ms.sniffImage(big), 'image/jpeg');
+    assert.equal(ms.sniffImage(Buffer.from('<html><script>alert(1)</script>')), null);
+    // Signed in (as user 1): upload through the route, raw bytes + file name header.
+    const post = (bytes, q = '', name = 'a%20b.jpg') => new Request(`${origin}/api/media${q}`, { method: 'POST', headers: { 'x-file-name': name }, body: bytes });
+    const r1 = await auth.runAsUser(1, () => media.POST(post(big)));
+    assert.equal(r1.status, 200); const img = (await r1.json()).image;
+    assert.match(img.id, /^[A-Za-z0-9_-]{43}$/); assert.equal(img.name, 'a b.jpg'); assert.equal(img.url, `${origin}/api/media/${img.id}`);
+    assert.ok(sqlite.prepare('SELECT count(*) n FROM media_chunks WHERE file_id=?').get(img.id).n >= 2, 'stored in pieces');
+    // Public URL (no sign-in): the exact bytes, as an image only.
+    const got = await serve.GET(new Request(img.url), { params: Promise.resolve({ id: img.id }) });
+    assert.equal(got.status, 200); assert.equal(got.headers.get('content-type'), 'image/jpeg'); assert.equal(got.headers.get('x-content-type-options'), 'nosniff');
+    assert.ok(Buffer.from(await got.arrayBuffer()).equals(big), 'same bytes back');
+    assert.equal((await serve.GET(new Request(origin), { params: Promise.resolve({ id: 'x'.repeat(43) }) })).status, 404);
+    // Not an image / no sign-in / bad link → refused, nothing stored.
+    const before = sqlite.prepare('SELECT count(*) n FROM media_files').get().n;
+    assert.equal((await auth.runAsUser(1, () => media.POST(post(Buffer.from('<html>hi</html>'))))).status, 400);
+    assert.equal((await media.POST(post(png, '?t=sml_' + 'A'.repeat(43)))).status, 401);
+    assert.equal(sqlite.prepare('SELECT count(*) n FROM media_files').get().n, before);
+    // Upload link: works without a session, for its owner, until it expires.
+    const link = await ms.createUploadLink(2, origin);
+    assert.match(link.page, /^https:\/\/site\.test\/tai-anh\?t=sml_/);
+    const r2 = await media.POST(post(png, `?t=${link.token}`, 'p.png'));
+    assert.equal(r2.status, 200); const img2 = (await r2.json()).image;
+    assert.equal(sqlite.prepare('SELECT owner_user_id o FROM media_files WHERE id=?').get(img2.id).o, 2);
+    sqlite.exec('UPDATE media_upload_links SET expires_at=0');
+    assert.equal((await media.POST(post(png, `?t=${link.token}`))).status, 401, 'expired link');
+    // Ids are per owner: user 2 cannot post user 1's image.
+    assert.deepEqual(await ms.imageUrlsFor(1, [img.id], origin), [img.url]);
+    await assert.rejects(ms.imageUrlsFor(2, [img.id], origin), /Không tìm thấy 1 ảnh/);
+    // MCP: list + link tools, and publish_to_pages refuses someone else's image id.
+    const m = load('src/lib/mcp-server.ts');
+    const tool = async (owner, name, args) => (await m.handleRpc(owner, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, origin)).result;
+    const listed = await tool(2, 'list_uploaded_images', {});
+    assert.deepEqual(listed.structuredContent.images.map(i => i.id), [img2.id]);
+    const made = await tool(1, 'create_image_upload_link', {});
+    assert.equal(made.isError, false); assert.match(made.structuredContent.upload_page, /\/tai-anh\?t=sml_/);
+    const foreign = await tool(2, 'publish_to_pages', { page_ids: ['111'], message: 'x', image_ids: [img.id] });
+    assert.equal(foreign.isError, true); assert.match(foreign.content[0].text, /Không tìm thấy/);
+    // Delete (owner only) and expiry: gone from the public URL; expired pieces purged.
+    await assert.rejects(ms.deleteImage(2, img.id), e => e.status === 404);
+    sqlite.prepare('UPDATE media_files SET expires_at=0 WHERE id=?').run(img.id);
+    assert.equal((await serve.GET(new Request(img.url), { params: Promise.resolve({ id: img.id }) })).status, 404);
+    assert.ok(await ms.purgeExpired() >= 1);
+    assert.equal(sqlite.prepare('SELECT count(*) n FROM media_chunks WHERE file_id=?').get(img.id).n, 0);
+    await ms.deleteImage(2, img2.id);
+    assert.equal(sqlite.prepare('SELECT count(*) n FROM media_files').get().n, 0);
+  });
   console.log(`${passed} browser integration scenarios passed (isolated in-memory SQLite).`);
   sqlite.close();
 })().catch(e => { console.error(e); process.exitCode = 1; });

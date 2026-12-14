@@ -350,3 +350,26 @@ export type AppUser = typeof appUsers.$inferSelect;
 export type NewAppUser = typeof appUsers.$inferInsert;
 export type AppSession = typeof appSessions.$inferSelect;
 export type NewAppSession = typeof appSessions.$inferInsert;
+
+// Uploaded images for "Đăng bài" (migration 0028): 48 h, public unguessable URL /api/media/<id>.
+export const mediaFiles = sqliteTable("media_files", {
+  id: text("id").primaryKey(),
+  ownerUserId: integer("owner_user_id").notNull(),
+  name: text("name"),
+  mime: text("mime").notNull(),
+  size: integer("size").notNull(),
+  chunks: integer("chunks").notNull(),
+  createdAt: integer("created_at").notNull(), // unix s
+  expiresAt: integer("expires_at").notNull(), // unix s
+});
+export const mediaChunks = sqliteTable("media_chunks", {
+  fileId: text("file_id").notNull(),
+  seq: integer("seq").notNull(),
+  data: text("data").notNull(), // base64
+});
+export const mediaUploadLinks = sqliteTable("media_upload_links", {
+  tokenHash: text("token_hash").primaryKey(),
+  ownerUserId: integer("owner_user_id").notNull(),
+  createdAt: integer("created_at").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+});

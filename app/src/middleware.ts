@@ -20,6 +20,9 @@ export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const hasSession = !!req.cookies.get(SESSION_COOKIE)?.value;
 
+  // "Tải ảnh lên" by link: the token in the URL is the permission (checked by /api/media).
+  if (pathname === "/tai-anh") return NextResponse.next();
+
   if (PUBLIC_PAGE_PATHS.has(pathname)) {
     if (hasSession) {
       // Already logged in — bounce to home.

@@ -1,10 +1,11 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { CalendarClock, CheckCircle2, ExternalLink, Image as ImageIcon, Link2, Loader2, Send, Video, XCircle } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { CalendarClock, CheckCircle2, ExternalLink, Image as ImageIcon, Link2, Loader2, Send, Upload, Video, X, XCircle } from "lucide-react";
 import { confirmDialog, notify } from "@/app/_components/notify";
+import { uploadImage, type UploadedImage } from "@/lib/image-upload";
 
-// Insight "Đăng bài": one post (text, link, photos or a video — by URL), now or scheduled, on many
+// Insight "Đăng bài": one post (text, link, photos — uploaded or by URL — or a video by URL), now or scheduled, on many
 // Pages at once. Each Page posts through a saved token that manages it (server picks; a token
 // without permission is skipped). Sent once per Page — an unclear failure is shown, not retried.
 
@@ -21,6 +22,10 @@ export function PublishTab({ pages, groups, assignments, tokens }: { pages: Page
   const [link, setLink] = useState("");
   const [media, setMedia] = useState<"none" | "images" | "video">("none");
   const [images, setImages] = useState("");
+  const [uploads, setUploads] = useState<UploadedImage[]>([]);
+  const [uploading, setUploading] = useState(0);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [video, setVideo] = useState("");
   const [when, setWhen] = useState<"now" | "at">("now");
   const [at, setAt] = useState(() => localInput(new Date(Date.now() + 60 * 60000)));
@@ -43,15 +48,38 @@ export function PublishTab({ pages, groups, assignments, tokens }: { pages: Page
   const toggle = (id: string) => setPicked((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const toggleShown = () => setPicked((s) => { const n = new Set(s); for (const p of shown) { if (allShownPicked) n.delete(p.id); else n.add(p.id); } return n; });
 
-  const imageList = media === "images" ? urlLines(images) : [];
+  const imageList = media === "images" ? [...uploads.map((u) => u.url), ...urlLines(images)] : [];
   const scheduledAt = when === "at" ? Math.floor(new Date(at).getTime() / 1000) : null;
   const problem =
     !picked.size ? "Chọn ít nhất một Trang"
     : !message.trim() && !link.trim() && !imageList.length && !(media === "video" && video.trim()) ? "Nhập nội dung, link, ảnh hoặc video"
+    : uploading ? "Đang tải ảnh lên…"
     : imageList.length > 10 ? "Tối đa 10 ảnh mỗi bài"
     : media === "video" && !video.trim() ? "Dán link video"
     : scheduledAt !== null && (scheduledAt < Date.now() / 1000 + 600 || scheduledAt > Date.now() / 1000 + 30 * 86400) ? "Giờ hẹn phải sau ít nhất 10 phút và trong vòng 30 ngày"
     : null;
+
+  async function addFiles(list: FileList | File[] | null) {
+    const files = [...(list ?? [])].filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(f.name));
+    if (!files.length) return;
+    const room = 10 - imageList.length;
+    if (room <= 0) { notify.warn("Tối đa 10 ảnh mỗi bài"); return; }
+    if (files.length > room) notify.warn(`Chỉ thêm ${room} ảnh đầu (tối đa 10 ảnh mỗi bài)`);
+    setUploading((n) => n + Math.min(room, files.length));
+    // One at a time, in the order picked: the post shows photos in this order.
+    for (const file of files.slice(0, room)) {
+      try {
+        const img = await uploadImage(file);
+        setUploads((u) => [...u, img]);
+      } catch (e) {
+        notify.error(e instanceof Error ? e.message : "Không tải được ảnh");
+      } finally { setUploading((n) => n - 1); }
+    }
+  }
+  const removeUpload = (id: string) => {
+    setUploads((u) => u.filter((x) => x.id !== id));
+    void fetch(`/api/media?id=${encodeURIComponent(id)}`, { method: "DELETE", cache: "no-store" }).catch(() => undefined);
+  };
 
   async function publish() {
     if (problem || running) return;
@@ -106,13 +134,41 @@ export function PublishTab({ pages, groups, assignments, tokens }: { pages: Page
         </div>
         {media === "none" && <label style={{ display: "grid", gap: 6, fontSize: 12, color: "var(--muted)" }}>Link (tuỳ chọn — Facebook hiện thẻ xem trước)
           <input className="input" value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://…" /></label>}
-        {media === "images" && <label style={{ display: "grid", gap: 6, fontSize: 12, color: "var(--muted)" }}>Link ảnh công khai, mỗi dòng một ảnh (tối đa 10 — nhiều ảnh thành một bài)
-          <textarea className="input" rows={3} value={images} onChange={(e) => setImages(e.target.value)} placeholder={"https://…/anh1.jpg\nhttps://…/anh2.jpg"} />
-          {imageList.length > 0 && <span style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>{imageList.slice(0, 10).map((u, i) => (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img key={i} src={u} alt={`Ảnh ${i + 1}`} style={{ width: 64, height: 64, objectFit: "cover", borderRadius: 8, border: "1px solid var(--line)" }} />
-          ))}</span>}
-        </label>}
+        {media === "images" && <div style={{ display: "grid", gap: 8 }}>
+          <div
+            onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => { e.preventDefault(); setDragOver(false); void addFiles(e.dataTransfer.files); }}
+            style={{ border: `1.5px dashed ${dragOver ? "var(--accent)" : "var(--line)"}`, borderRadius: 10, padding: 12, display: "grid", gap: 10, background: dragOver ? "var(--accent-soft)" : undefined }}
+          >
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <button type="button" className="btn" onClick={() => fileInput.current?.click()} disabled={imageList.length >= 10}>
+                {uploading ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <Upload size={15} aria-hidden="true" />} {uploading ? `Đang tải ${uploading} ảnh…` : "Chọn ảnh từ máy"}
+              </button>
+              <small style={{ color: "var(--muted)" }}>hoặc kéo thả ảnh vào đây · JPG, PNG, GIF, WebP · tối đa 10 ảnh (nhiều ảnh thành một bài)</small>
+              <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/heic,image/heif" multiple hidden onChange={(e) => { void addFiles(e.target.files); e.target.value = ""; }} />
+            </div>
+            {imageList.length > 0 && <span style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {uploads.map((u, i) => (
+                <span key={u.id} style={{ position: "relative" }}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={u.url} alt={u.name ?? `Ảnh ${i + 1}`} title={u.name ?? undefined} style={{ width: 72, height: 72, objectFit: "cover", borderRadius: 8, border: "1px solid var(--line)", display: "block" }} />
+                  <button type="button" onClick={() => removeUpload(u.id)} aria-label={`Bỏ ảnh ${u.name ?? i + 1}`} title="Bỏ ảnh này"
+                    style={{ position: "absolute", top: -6, right: -6, width: 22, height: 22, borderRadius: 11, border: "1px solid var(--line)", background: "var(--bg-1)", color: "var(--ink)", display: "grid", placeItems: "center", cursor: "pointer", padding: 0 }}>
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+              {urlLines(images).map((u, i) => (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img key={`url-${i}`} src={u} alt={`Ảnh link ${i + 1}`} style={{ width: 72, height: 72, objectFit: "cover", borderRadius: 8, border: "1px solid var(--line)" }} />
+              ))}
+            </span>}
+          </div>
+          <label style={{ display: "grid", gap: 6, fontSize: 12, color: "var(--muted)" }}>Hoặc dán link ảnh công khai, mỗi dòng một ảnh
+            <textarea className="input" rows={2} value={images} onChange={(e) => setImages(e.target.value)} placeholder={"https://…/anh1.jpg\nhttps://…/anh2.jpg"} />
+          </label>
+        </div>}
         {media === "video" && <label style={{ display: "grid", gap: 6, fontSize: 12, color: "var(--muted)" }}>Link video công khai (Facebook tự tải về, MP4)
           <input className="input" value={video} onChange={(e) => setVideo(e.target.value)} placeholder="https://…/video.mp4" /></label>}
         <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", fontSize: 13 }}>
@@ -127,7 +183,7 @@ export function PublishTab({ pages, groups, assignments, tokens }: { pages: Page
           </button>
           {problem && !running && <small style={{ color: "var(--muted)" }}>{problem}</small>}
         </div>
-        <small style={{ color: "var(--muted)", lineHeight: 1.6 }}>Ảnh / video phải là link công khai Facebook tải được. Bài hẹn giờ hiện ở tab <b>Nội dung › Đã lên lịch</b>. Mỗi Trang chỉ gửi 1 lần — nếu báo lỗi không rõ, kiểm tra Trang trước khi đăng lại để tránh trùng.</small>
+        <small style={{ color: "var(--muted)", lineHeight: 1.6 }}>Ảnh tải lên được giữ 48 giờ (đủ cho cả bài hẹn giờ — Facebook lấy ảnh ngay khi hẹn). Link ảnh / video phải là link công khai Facebook tải được. Bài hẹn giờ hiện ở tab <b>Nội dung › Đã lên lịch</b>. Mỗi Trang chỉ gửi 1 lần — nếu báo lỗi không rõ, kiểm tra Trang trước khi đăng lại để tránh trùng.</small>
         {resultRows.length > 0 && <div style={{ borderTop: "1px solid var(--line)", paddingTop: 10, display: "grid", gap: 6 }}>
           <b style={{ fontSize: 13 }}>Kết quả</b>
           {resultRows.map(([pageId, r]) => (

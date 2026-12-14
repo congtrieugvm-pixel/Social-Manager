@@ -14,6 +14,7 @@ import { loadSnapshots } from "@/lib/insight-snapshots";
 import { loadCandidates } from "@/lib/insight-tokens";
 import { callsPerPage, checkPost, publishToPage } from "@/lib/page-publish";
 import { callWebApi, listWebApi } from "@/lib/mcp-api";
+import { createUploadLink, imageUrlsFor, listImages } from "@/lib/media-store";
 
 export const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const SERVER_INFO = { name: "social-manager", title: "Social Manager", version: "1.0.0" };
@@ -23,6 +24,7 @@ const INSTRUCTIONS = [
   "Quy trình thường dùng: list_accounts (lấy account_id) → open_browser / post_videos / hide_posts / browse_feed / rename_accounts → get_browser_status để theo dõi từng bước.",
   "Ẩn bài và đổi username thay đổi tài khoản thật (đổi username bị khóa 30 ngày): hỏi lại người dùng trước khi gọi.",
   "Facebook Page: list_facebook_pages (Trang + token quản lý) → publish_to_pages. Bài đăng công khai ngay — đọc lại nội dung và danh sách Trang với người dùng trước khi đăng.",
+  "Ảnh để đăng: ảnh người dùng dán vào chat không tự tới máy chủ được. Xem list_uploaded_images trước; chưa có thì create_image_upload_link, gửi upload_page cho người dùng, chờ họ báo đã tải xong, rồi list_uploaded_images → publish_to_pages với image_ids (đúng thứ tự người dùng muốn).",
   "Mọi tính năng khác của website (sửa/xóa/nhập/xuất tài khoản TikTok, nhóm, trạng thái, proxy, tài khoản Facebook, token & nhóm Trang, tự bình luận, kênh YouTube, NexLev, quản trị người dùng): list_web_api để xem API → call_web_api để gọi, kết quả giống hệt thao tác trên web.",
   "Trước khi xóa, sửa hàng loạt, chuyển tài khoản, đăng/bình luận công khai: nói rõ sẽ làm gì và chờ người dùng đồng ý.",
   "Trả lời người dùng bằng tiếng Việt.",
@@ -281,18 +283,20 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "publish_to_pages", title: "Đăng bài lên Facebook Page",
-    description: "Đăng (hoặc hẹn giờ) một bài lên nhiều Facebook Page: nội dung, link, ảnh (link công khai, tối đa 10) hoặc 1 video (link công khai). Mỗi Trang đăng 1 lần bằng token quản lý nó. Bài công khai — xác nhận với người dùng trước.",
+    description: "Đăng (hoặc hẹn giờ) một bài lên nhiều Facebook Page: nội dung, link, ảnh (ảnh đã tải lên qua image_ids và/hoặc link công khai, tối đa 10) hoặc 1 video (link công khai). Mỗi Trang đăng 1 lần bằng token quản lý nó. Bài công khai — xác nhận với người dùng trước.",
     inputSchema: obj({
       page_ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 10, description: "id Trang (list_facebook_pages); tối đa 10 mỗi lần (ít hơn khi nhiều ảnh)" },
       message: { type: "string" }, link: { type: "string" },
-      image_urls: { type: "array", items: { type: "string" }, maxItems: 10 }, video_url: { type: "string" },
+      image_ids: { type: "array", items: { type: "string" }, maxItems: 10, description: "Ảnh người dùng đã tải lên (id từ list_uploaded_images) — đứng trước image_urls" },
+      image_urls: { type: "array", items: { type: "string" }, maxItems: 10, description: "Link ảnh công khai" }, video_url: { type: "string" },
       scheduled_at: { type: "string", description: "Giờ hẹn ISO 8601 (vd 2026-12-20T20:00:00+07:00), 10 phút – 30 ngày tới. Bỏ trống = đăng ngay." },
     }, ["page_ids"]),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-    run: async (owner, a) => {
+    run: async (owner, a, origin) => {
+      const uploaded = await imageUrlsFor(owner, (Array.isArray(a.image_ids) ? a.image_ids : []).map(String), origin);
       let post;
       try {
-        post = checkPost({ message: a.message, link: a.link, imageUrls: a.image_urls, videoUrl: a.video_url,
+        post = checkPost({ message: a.message, link: a.link, imageUrls: [...uploaded, ...(Array.isArray(a.image_urls) ? a.image_urls : [])], videoUrl: a.video_url,
           scheduledAt: typeof a.scheduled_at === "string" && a.scheduled_at ? Math.floor(Date.parse(a.scheduled_at) / 1000) : null });
       } catch (e) { return bad(e instanceof Error ? e.message : "Bài đăng không hợp lệ"); }
       const pageIds = (Array.isArray(a.page_ids) ? a.page_ids : []).map(String).filter((x) => /^\d+$/.test(x));
@@ -315,6 +319,23 @@ export const TOOLS: Tool[] = [
       }
       return { scheduledAt: post.scheduledAt ? new Date(post.scheduledAt * 1000).toISOString() : null, results };
     },
+  },
+  {
+    name: "create_image_upload_link", title: "Link tải ảnh lên",
+    description: "Tạo link (dùng 2 giờ, không cần đăng nhập) để người dùng tải ảnh từ máy/điện thoại lên phục vụ đăng bài. Ảnh dán vào khung chat KHÔNG tự chuyển được tới máy chủ — gửi link này cho người dùng, chờ họ báo đã tải xong, rồi list_uploaded_images → publish_to_pages (image_ids). Có công cụ dòng lệnh thì gửi thẳng file: curl -X POST --data-binary @anh.jpg \"<post_url>\".",
+    inputSchema: obj({}),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    run: async (owner, _a, origin) => {
+      const l = await createUploadLink(owner, origin);
+      return { upload_page: l.page, post_url: l.postUrl, expires_at: l.expiresAt, note: "Đưa upload_page cho người dùng. Ảnh giữ 48 giờ." };
+    },
+  },
+  {
+    name: "list_uploaded_images", title: "Ảnh đã tải lên",
+    description: "Ảnh người dùng đã tải lên trong 48 giờ qua (trên web, qua link tải ảnh, hoặc gửi file), mới nhất trước: id, tên file, kích thước, giờ tải. Dùng id cho publish_to_pages (image_ids).",
+    inputSchema: obj({ limit: { type: "integer", minimum: 1, maximum: 50, default: 20 } }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    run: async (owner, a, origin) => ({ images: await listImages(owner, origin, a.limit == null ? 20 : intArg(a.limit, "limit", 1, 50)) }),
   },
   {
     name: "cancel_job", title: "Hủy lệnh đang chờ",
