@@ -533,6 +533,53 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     const failed = await s.queue(1, { deviceId: device.id, kind: 'rename', ids: [61], renameTo: {} });
     assert.equal(failed.results[0].ok, false, 'a missing name is refused');
   });
+  await test('MCP: Claude lists accounts and runs browser features as its user only; keys gate it', async () => {
+    const m = load('src/lib/mcp-server.ts');
+    const call = (owner, method, params, id = 1) => m.handleRpc(owner, { jsonrpc: '2.0', id, method, ...(params ? { params } : {}) });
+    const init = await call(1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } });
+    assert.equal(init.result.protocolVersion, '2025-03-26'); assert.equal(init.result.serverInfo.name, 'social-manager'); assert.ok(init.result.capabilities.tools);
+    assert.equal(await m.handleRpc(1, { jsonrpc: '2.0', method: 'notifications/initialized' }), null, 'notifications get no reply');
+    const list = (await call(1, 'tools/list')).result.tools;
+    assert.ok(list.some(t => t.name === 'open_browser') && list.every(t => !('run' in t) && t.inputSchema.type === 'object'));
+    assert.equal(list.find(t => t.name === 'hide_posts').annotations.destructiveHint, true);
+    assert.equal(list.find(t => t.name === 'rename_accounts').annotations.destructiveHint, true);
+    assert.equal(list.find(t => t.name === 'list_accounts').annotations.readOnlyHint, true);
+    const tool = async (owner, name, args) => (await call(owner, 'tools/call', { name, arguments: args })).result;
+    // Reading: only this user's accounts.
+    const mine = await tool(1, 'list_accounts', { search: 'px', limit: 10 });
+    assert.equal(mine.isError, false); assert.ok(mine.structuredContent.accounts.length > 0);
+    assert.ok(mine.structuredContent.accounts.every(a => a.username.includes('px')));
+    const theirs = await tool(2, 'list_accounts', { search: 'px', limit: 10 });
+    assert.ok(theirs.structuredContent.accounts.every(a => a.username === 'pxother'), "never another user's accounts");
+    // Acting: open a browser on the online machine (picked automatically).
+    sqlite.exec("INSERT INTO accounts(id,owner_user_id,username,enc_password) VALUES (70,1,'mcp.one',NULL)");
+    const pair = await s.createPairing(1);
+    const enrolled = await s.enroll({ code: pair.code, name: 'mcp fixture', version: '1.0.34' });
+    const device = await s.authenticateDevice(req(enrolled.token));
+    await s.sync(device, { runId: 'mcp', version: '1.0.34', capacity: 0 });
+    const opened = await tool(1, 'open_browser', { account_ids: [70] });
+    assert.equal(opened.isError, false, JSON.stringify(opened)); assert.equal(opened.structuredContent.queued, 1);
+    const status = await tool(1, 'get_browser_status', { account_ids: [70] });
+    assert.deepEqual(status.structuredContent.accounts[0].waiting.map(w => w.kind), ['open']);
+    // Bad input / someone else's account: a readable tool error, not a crash.
+    const badArgs = await tool(1, 'browse_feed', { account_ids: [70], minutes: 999 });
+    assert.equal(badArgs.isError, true); assert.match(badArgs.content[0].text, /minutes/);
+    const foreign = await tool(2, 'open_browser', { account_ids: [70] });
+    assert.ok(foreign.isError || foreign.structuredContent.queued === 0, 'cannot touch another user\'s account');
+    assert.equal((await call(1, 'tools/call', { name: 'nope', arguments: {} })).error.code, -32602);
+    assert.equal((await call(1, 'resources/list')).error.code, -32601);
+    // Keys: header or ?key=, hashed; wrong / revoked → 401.
+    const auth = load('src/lib/mcp-auth.ts');
+    const ext = load('src/lib/ext-auth.ts');
+    const key = auth.generateMcpKey();
+    assert.match(key, /^smm_[A-Za-z0-9_-]{43}$/);
+    sqlite.prepare('UPDATE app_users SET mcp_key_hash=? WHERE id=1').run(await ext.sha256Hex(key));
+    assert.equal(await auth.requireMcpKey(new Request('https://x/api/mcp', { headers: { Authorization: `Bearer ${key}` } })), 1);
+    assert.equal(await auth.requireMcpKey(new Request(`https://x/api/mcp?key=${key}`)), 1);
+    await assert.rejects(auth.requireMcpKey(new Request('https://x/api/mcp', { headers: { Authorization: 'Bearer smm_wrong' } })), e => e.status === 401);
+    sqlite.exec('UPDATE app_users SET mcp_key_hash=NULL WHERE id=1');
+    await assert.rejects(auth.requireMcpKey(new Request(`https://x/api/mcp?key=${key}`)), e => e.status === 401, 'revoked');
+  });
   console.log(`${passed} browser integration scenarios passed (isolated in-memory SQLite).`);
   sqlite.close();
 })().catch(e => { console.error(e); process.exitCode = 1; });

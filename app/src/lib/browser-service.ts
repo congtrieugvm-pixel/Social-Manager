@@ -17,7 +17,7 @@ export const token = () => Array.from(crypto.getRandomValues(new Uint8Array(32))
 const pending = ["queued", "claimed"];
 const active = [...pending, "running"];
 const statuses = ["starting", "open", "needs_verification", "unverified", "logged_in", "wrong_account", "closed", "error", "interrupted"];
-const errorCodes = ["PROXY_FAILED", "BROWSER_FAILED", "PROFILE_BUSY", "LOGIN_MANUAL", "WRONG_PASSWORD", "NETWORK", "INTERRUPTED", "CONFIG_CHANGED", "CLOSED", 'FOLDER_EMPTY', 'FOLDER_INVALID', 'POST_UNKNOWN', 'POST_MANUAL', 'POST_SCHEDULE_MANUAL', 'UPLOAD_FAILED', 'FILE_CHANGED', 'HIDE_MANUAL', 'HIDE_FAILED', 'FEED_MANUAL', 'FEED_FAILED', 'RENAME_FAILED', 'RENAME_TAKEN', 'RENAME_LIMIT'];
+const errorCodes = ["PROXY_FAILED", "BROWSER_FAILED", "PROFILE_BUSY", "LOGIN_MANUAL", "WRONG_PASSWORD", "NETWORK", "INTERRUPTED", "CONFIG_CHANGED", "CLOSED", 'FOLDER_EMPTY', 'FOLDER_INVALID', 'POST_UNKNOWN', 'POST_MANUAL', 'POST_SCHEDULE_MANUAL', 'UPLOAD_FAILED', 'FILE_CHANGED', 'HIDE_MANUAL', 'HIDE_FAILED', 'FEED_MANUAL', 'FEED_FAILED', 'RENAME_FAILED', 'RENAME_TAKEN', 'RENAME_LIMIT', 'PASSWORD_FAILED', 'PASSWORD_UNKNOWN', 'PASSWORD_NO_MAIL'];
 const atLeast = (version: string, [a, b, c]: [number, number, number]) => {
   if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
   const [x, y, z] = version.split('.').map(Number);
@@ -157,7 +157,7 @@ export async function browserState(owner: number) {
       .leftJoin(accounts, and(eq(accounts.id, profiles.accountId), eq(accounts.ownerUserId, owner))).where(eq(profiles.ownerUserId, owner)),
     db.select({ id: jobs.id, kind: jobs.kind, accountId: jobs.accountId, state: jobs.state, error: jobs.error, result: jobs.result, step: jobs.step, createdAt: jobs.createdAt, deviceId: jobs.deviceId, username: accounts.username })
       .from(jobs).leftJoin(accounts, and(eq(accounts.id, jobs.accountId), eq(accounts.ownerUserId, owner)))
-      .where(and(eq(jobs.ownerUserId, owner), gt(jobs.createdAt, now() - 86400), inArray(jobs.kind, ['open', 'close', 'hide', 'feed', 'register', 'rename'])))
+      .where(and(eq(jobs.ownerUserId, owner), gt(jobs.createdAt, now() - 86400), inArray(jobs.kind, ['open', 'close', 'hide', 'feed', 'register', 'rename', 'password'])))
       .orderBy(desc(jobs.createdAt)).limit(300),
   ]);
   const ps = await db.select({ id: proxies.id, name: proxies.name, enabled: proxies.enabled, groupName: proxies.groupName }).from(proxies).where(eq(proxies.ownerUserId, owner)).orderBy(asc(proxies.name));
@@ -297,6 +297,15 @@ async function importProxies(owner: number, lines: string[], name: string, group
   // 9 bound values per row; D1 allows 100 per statement.
   for (let i = 0; i < rows.length; i += 10) await db.insert(proxies).values(rows.slice(i, i + 10));
   return { ok: true, added: rows.length };
+}
+/** TikTok's password rule: 8–20 characters with letters, numbers and special characters. */
+const validTikTokPassword = (p: string) => p.length >= 8 && p.length <= 20 && /[A-Za-z]/.test(p) && /\d/.test(p) && /[^A-Za-z0-9]/.test(p);
+/** accounts.password_history: [{enc, changedAt}], newest first, the last 3 (same as the account editor). */
+function pushPasswordHistory(raw: string | null, enc: string | null): string | null {
+  if (!enc) return raw;
+  let list: Array<{ enc: string; changedAt: number }> = [];
+  try { const parsed = JSON.parse(raw ?? '[]'); if (Array.isArray(parsed)) list = parsed.filter(e => e && typeof e.enc === 'string'); } catch { /* start over */ }
+  return JSON.stringify([{ enc, changedAt: now() }, ...list].slice(0, 3));
 }
 /** A password TikTok accepts (8–20 chars with letters, numbers and a special character). */
 function newTikTokPassword() {
@@ -514,7 +523,12 @@ export async function queue(owner: number, b: Record<string, unknown>) {
   const deviceId = str(b.deviceId, 40); const kind = str(b.kind);
   const [device] = await db.select().from(devices).where(and(eq(devices.id, deviceId), eq(devices.ownerUserId, owner), eq(devices.revoked, 0)));
   if (!device || device.lastSeenAt < now() - 60) fail("Máy Windows chưa kết nối hoặc đang offline", 409);
-  if (!["open", "close", "check_proxy", 'post', 'preview', 'hide', 'feed', 'register', 'rename'].includes(kind)) fail("Lệnh không hợp lệ");
+  if (!["open", "close", "check_proxy", 'post', 'preview', 'hide', 'feed', 'register', 'rename', 'password'].includes(kind)) fail("Lệnh không hợp lệ");
+  if (kind === 'password' && !atLeast(device.version, [1, 0, 35])) fail('Cập nhật chương trình Windows lên 1.0.35 để đổi mật khẩu', 409);
+  // "Đổi mật khẩu": one common new password for all, or a random one per account (default).
+  const commonPassword = typeof b.newPassword === 'string' && b.newPassword ? b.newPassword : null;
+  if (kind === 'password' && commonPassword !== null && !validTikTokPassword(commonPassword)) fail('Mật khẩu mới cần 8–20 ký tự, có chữ, số và ký tự đặc biệt');
+  const mailOf = kind === 'password' ? new Map((await db.select({ id: accounts.id, encEmail: accounts.encEmail }).from(accounts).where(and(eq(accounts.ownerUserId, owner), inArray(accounts.id, ids(b.ids))))).map(a => [a.id, a.encEmail])) : new Map<number, string | null>();
   if (kind === 'rename' && !atLeast(device.version, [1, 0, 34])) fail('Cập nhật chương trình Windows lên 1.0.34 để đổi username', 409);
   // Several features run in one go are queued in order (open first, then each feature): `order` spaces them.
   const order = Math.min(20, Math.max(0, Math.floor(Number(b.order) || 0)));
@@ -573,6 +587,13 @@ export async function queue(owner: number, b: Record<string, unknown>) {
       if (kind === 'hide' && busy(target, 'hide')) fail('Tài khoản đang ẩn bài', 409);
       const jobId = uuid();
       let payload: string | null = null;
+      if (kind === 'password') {
+        // The reset form mails a code: the account needs its email saved (and a way to read it).
+        if (!mailOf.get(target)) fail('Tài khoản chưa lưu email — cần email để TikTok gửi mã đổi mật khẩu', 409);
+        if (busy(target, 'password')) fail('Tài khoản đang đổi mật khẩu', 409);
+        // Encrypted right away; it replaces the saved password only once TikTok confirms the change.
+        payload = JSON.stringify({ newPassword: await encrypt(commonPassword ?? newTikTokPassword()) });
+      }
       if (kind === 'rename') {
         // The new username for this account (the web maps one per selected account).
         const name = typeof renameTo[String(target)] === 'string' ? String(renameTo[String(target)]).trim().replace(/^@/, '') : '';
@@ -641,12 +662,12 @@ export async function queue(owner: number, b: Record<string, unknown>) {
         }
       }
       // "Đóng khi xong": once this task ends and the account has nothing else queued, sync closes its window.
-      if (b.closeWhenDone === true && ['post', 'hide', 'feed', 'rename'].includes(kind)) payload = JSON.stringify({ ...(payload ? JSON.parse(payload) : {}), closeWhenDone: true });
+      if (b.closeWhenDone === true && ['post', 'hide', 'feed', 'rename', 'password'].includes(kind)) payload = JSON.stringify({ ...(payload ? JSON.parse(payload) : {}), closeWhenDone: true });
       // Posting keeps the account's window open afterwards: when nothing of this account is active
       // yet, first queue an `open` (marked auto) that owns the window; the post then works in it and
       // the window stays when the post ends. Auto windows are closed only when another account
       // needs the slot (sync). Posts may wait a while behind others, so they live 6 h in the queue.
-      const accountIdle = config && !['open', 'hide', 'feed', 'post', 'rename', 'register'].some(k => busy(target, k, false));
+      const accountIdle = config && !['open', 'hide', 'feed', 'post', 'rename', 'register', 'password'].some(k => busy(target, k, false));
       if (kind === 'post' && accountIdle) {
         inserts.push({ id: uuid(), ownerUserId: owner, deviceId, kind: 'open', accountId: target, proxyId: p?.id ?? null,
           payload: JSON.stringify({ auto: true }), configKey: config!.key, autofill: b.autofill === false ? 0 : 1, createdAt: now(), expiresAt: now() + POST_TTL });
@@ -654,7 +675,7 @@ export async function queue(owner: number, b: Record<string, unknown>) {
       inserts.push({ id: jobId, ownerUserId: owner, deviceId, kind, accountId: config ? target : null, proxyId: p?.id ?? null,
         payload, configKey: config?.key ?? String(p?.revision), autofill: b.autofill === false ? 0 : 1,
         createdAt: now() + order * 2 + (kind === 'post' && accountIdle ? 1 : 0), // after its `open` (and earlier features of the same run)
-        expiresAt: now() + (kind === 'post' || kind === 'register' ? POST_TTL : ['open', 'hide', 'feed', 'rename'].includes(kind) ? 3600 : 600) }); // these may wait for a free window
+        expiresAt: now() + (kind === 'post' || kind === 'register' ? POST_TTL : ['open', 'hide', 'feed', 'rename', 'password'].includes(kind) ? 3600 : 600) }); // these may wait for a free window
       result.push({ id: target, ok: true });
     } catch (e) { result.push({ id: target, ok: false, error: e instanceof AuthError ? e.message : "Đã có lệnh/phiên đang chạy cho tài khoản này" }); }
   }
@@ -812,6 +833,27 @@ export async function sync(device: Device, b: Record<string, unknown>) {
         finished.add(job.id);
       }
       else if (status && ["closed", "error", "interrupted"].includes(status)) { await db.update(jobs).set({ state: "error", error: status === "closed" ? "CLOSED" : code(r.error) }).where(eq(jobs.id, job.id)); finished.add(job.id); }
+    } else if (job.kind === 'password') {
+      // "Đổi mật khẩu": the saved password changes only when TikTok confirmed it (the old one goes to
+      // the history). "Submitted, not confirmed" keeps the old one but puts the new one in the
+      // history too, so it can be tried.
+      const status = typeof r.status === "string" && statuses.includes(r.status) ? r.status : null;
+      if (status && !unchanged(job, status, r.profileId)) { await db.update(profiles).set(statusPatch(status)).where(and(eq(profiles.accountId, job.accountId!), eq(profiles.jobId, job.id), eq(profiles.ownerUserId, device.ownerUserId), eq(profiles.id, String(r.profileId)))); remember(job, status); }
+      if (r.done === true) {
+        const pending = String(JSON.parse(job.payload ?? '{}').newPassword ?? '') || null;
+        const [acct] = await db.select({ encPassword: accounts.encPassword, history: accounts.passwordHistory }).from(accounts).where(and(eq(accounts.id, job.accountId!), eq(accounts.ownerUserId, device.ownerUserId)));
+        const ok = !r.error && !!pending;
+        if (acct && pending && (ok || r.error === 'PASSWORD_UNKNOWN')) {
+          await db.update(accounts).set(ok
+            ? { encPassword: pending, passwordHistory: pushPasswordHistory(acct.history, acct.encPassword), updatedAt: new Date() }
+            : { passwordHistory: pushPasswordHistory(acct.history, pending), updatedAt: new Date() })
+            .where(and(eq(accounts.id, job.accountId!), eq(accounts.ownerUserId, device.ownerUserId)));
+        }
+        await db.update(jobs).set({ state: r.error ? "error" : "done", error: r.error ? code(r.error) : null, payload: null, result: JSON.stringify({ changed: ok }) }).where(eq(jobs.id, job.id));
+        await db.update(profiles).set({ status: "closed", updatedAt: now() }).where(and(eq(profiles.accountId, job.accountId!), eq(profiles.jobId, job.id), eq(profiles.ownerUserId, device.ownerUserId)));
+        finished.add(job.id);
+      }
+      else if (status && ["closed", "error", "interrupted"].includes(status)) { await db.update(jobs).set({ state: "error", error: status === "closed" ? "CLOSED" : code(r.error), payload: null }).where(eq(jobs.id, job.id)); finished.add(job.id); }
     } else if (job.kind === 'rename') {
       // "Đổi username": window status (when this job opened it) and the outcome. The new @handle
       // itself arrives as a handle report (renames the account above).
@@ -863,7 +905,7 @@ export async function sync(device: Device, b: Record<string, unknown>) {
   // A window the task opened itself is already closed by the agent; this handles the kept ones.
   for (const jobId of finished) {
     const job = jobById.get(jobId);
-    if (!job?.accountId || !['post', 'hide', 'feed', 'rename'].includes(job.kind) || !payloadFlag(job.payload, 'closeWhenDone')) continue;
+    if (!job?.accountId || !['post', 'hide', 'feed', 'rename', 'password'].includes(job.kind) || !payloadFlag(job.payload, 'closeWhenDone')) continue;
     const win = allow.find(p => p.accountId === job.accountId);
     if (!win || candidates.some(j => j.accountId === job.accountId && j.id !== win.jobId)) continue;
     const owner = candidates.find(j => j.id === win.jobId);
@@ -878,7 +920,7 @@ export async function sync(device: Device, b: Record<string, unknown>) {
   let capacity = Number.isInteger(b.capacity) ? Math.max(0, Math.min(maxWindows, Number(b.capacity))) : 0;
   let slots = Number.isInteger(b.slots) ? Math.max(0, Math.min(maxWindows + 2, Number(b.slots))) : 1;
   const openProfiles = new Set(allow.map(p => p.accountId));
-  const WORK = ['post', 'hide', 'feed', 'rename'];
+  const WORK = ['post', 'hide', 'feed', 'rename', 'password'];
   // One piece of work per account at a time: a queued post / hide / feed waits until the one already
   // running on that account ends, then continues in the same window (no close + reopen).
   const working = new Set(candidates.filter(j => WORK.includes(j.kind) && ['claimed', 'running'].includes(j.state)).map(j => j.accountId));
@@ -950,7 +992,7 @@ export async function claim(device: Device, jobId: string) {
       let [p] = await db.select().from(profiles).where(eq(profiles.accountId, j.accountId!));
       // Ẩn bài / Lướt feed / Đăng bài reuse a window already open on this device (its open job still
       // running); otherwise they open the profile themselves, exactly like an `open` job.
-      const selfOpening = j.kind === 'hide' || j.kind === 'feed' || j.kind === 'post' || j.kind === 'rename';
+      const selfOpening = j.kind === 'hide' || j.kind === 'feed' || j.kind === 'post' || j.kind === 'rename' || j.kind === 'password';
       let reuse = false;
       if (selfOpening && p && p.ownerUserId === device.ownerUserId && p.deviceId === device.id && p.status !== 'revoked' && p.jobId) {
         const [current] = await db.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.id, p.jobId), eq(jobs.state, 'running'), eq(jobs.deviceId, device.id)));
@@ -975,7 +1017,9 @@ export async function claim(device: Device, jobId: string) {
         email: await decrypt(e.account.encEmail), mailPassword: await decrypt(e.account.encEmailPassword),
         recoveryEmail: await decrypt(e.account.encRecoveryEmail), mailRefreshToken: await decrypt(e.account.encMailToken), mailClientId: e.account.mailClientId,
       } : {};
-      payload = { accountId: j.accountId, profileId: p.id, username: e.account.username, password: opens && j.autofill ? await decrypt(e.account.encPassword) : null, twofa: opens && j.autofill ? await decrypt(e.account.enc2fa) : null, ...mail, autofill: !!j.autofill, proxy: opens ? await proxySecret(e.proxy) : null, ...(j.kind === 'post' ? JSON.parse(j.payload!) : {}), ...((j.kind === 'feed' || j.kind === 'rename') && j.payload ? JSON.parse(j.payload) : {}), ...(selfOpening ? { reuse } : {}), ...(j.kind === 'close' && closeIsAuto(j.payload) ? { auto: true } : {}), ...(j.kind === 'register' ? { register: true } : {}) };
+      payload = { accountId: j.accountId, profileId: p.id, username: e.account.username, password: opens && j.autofill ? await decrypt(e.account.encPassword) : null, twofa: opens && j.autofill ? await decrypt(e.account.enc2fa) : null, ...mail, autofill: !!j.autofill, proxy: opens ? await proxySecret(e.proxy) : null, ...(j.kind === 'post' ? JSON.parse(j.payload!) : {}), ...((j.kind === 'feed' || j.kind === 'rename') && j.payload ? JSON.parse(j.payload) : {}), ...(selfOpening ? { reuse } : {}), ...(j.kind === 'close' && closeIsAuto(j.payload) ? { auto: true } : {}), ...(j.kind === 'register' ? { register: true } : {}),
+        // Đổi mật khẩu: the new password (decrypted only here, for this one job) and the email to reset.
+        ...(j.kind === 'password' ? { newPassword: await decrypt(String(JSON.parse(j.payload ?? '{}').newPassword ?? '')), email: await decrypt(e.account.encEmail) } : {}) };
     }
     const changed = await db.update(jobs).set({ state: "running" }).where(and(eq(jobs.id, j.id), inArray(jobs.state, ["claimed", "running"]))).returning({ id: jobs.id });
     if (!changed.length) fail("Lệnh đã bị hủy", 409);

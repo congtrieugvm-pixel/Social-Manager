@@ -175,6 +175,9 @@ export const appUsers = sqliteTable("app_users", {
   // sha256 hex of the user's browser-extension API key (one per user; null = none). The key
   // itself is shown once on generation and never stored in plaintext.
   extKeyHash: text("ext_key_hash"),
+  // sha256 hex of the user's MCP key (Claude controlling the web: /api/mcp). Separate from the
+  // extension key, which can only save YouTube channels. Shown once, never stored in plaintext.
+  mcpKeyHash: text("mcp_key_hash"),
   createdAt: integer("created_at", { mode: "timestamp" })
     .notNull()
     .default(sql`(unixepoch())`),

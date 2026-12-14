@@ -1,0 +1,294 @@
+// MCP server for the website (Streamable HTTP, stateless JSON responses): lets Claude read the
+// user's TikTok accounts / machines / browser status and run the browser features, as that user.
+// Every tool goes through the same service functions as the website buttons (owner-scoped, same
+// limits and checks), so Claude can do exactly what the user can do on the web — no more.
+
+import { and, asc, desc, eq, inArray, like, sql } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { accounts, groups, statuses, browserProfiles as profiles, browserProxies as proxies, browserJobs as jobs } from "@/lib/db/schema";
+import { AuthError } from "@/lib/auth";
+import * as service from "@/lib/browser-service";
+import { AGENT_RELEASE, agentOutdated } from "@/lib/agent-release";
+
+export const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const SERVER_INFO = { name: "social-manager", title: "Social Manager", version: "1.0.0" };
+const INSTRUCTIONS = [
+  "Social Manager quản lý tài khoản TikTok và điều khiển trình duyệt trên máy Windows của người dùng.",
+  "Mọi thao tác chạy trên máy Windows đã kết nối (xem list_machines); lệnh được xếp hàng, máy nhận trong ~3–15 giây.",
+  "Quy trình thường dùng: list_accounts (lấy account_id) → open_browser / post_videos / hide_posts / browse_feed / rename_accounts → get_browser_status để theo dõi từng bước.",
+  "Ẩn bài và đổi username thay đổi tài khoản thật (đổi username bị khóa 30 ngày): hỏi lại người dùng trước khi gọi.",
+  "Trả lời người dùng bằng tiếng Việt.",
+].join("\n");
+
+const now = () => Math.floor(Date.now() / 1000);
+type Args = Record<string, unknown>;
+interface Tool {
+  name: string; title: string; description: string;
+  inputSchema: Record<string, unknown>;
+  annotations: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
+  run: (owner: number, args: Args) => Promise<unknown>;
+}
+
+// ── argument helpers ────────────────────────────────────────────────────────────────────────
+const bad = (msg: string): never => { throw new AuthError(msg, 400); };
+const intArg = (v: unknown, name: string, min = 1, max = Number.MAX_SAFE_INTEGER) => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min || n > max) bad(`${name} phải là số nguyên ${min}–${max}`);
+  return n;
+};
+const idList = (v: unknown, name = "account_ids", max = 200): number[] => {
+  if (!Array.isArray(v) || !v.length) bad(`${name}: cần danh sách id (lấy từ list_accounts)`);
+  const ids = [...new Set((v as unknown[]).map((x) => intArg(x, name)))];
+  if (ids.length > max) bad(`${name}: tối đa ${max} id mỗi lần`);
+  return ids;
+};
+const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
+const ACCOUNT_IDS = { type: "array", items: { type: "integer" }, minItems: 1, maxItems: 200, description: "id tài khoản TikTok (từ list_accounts)" };
+const DEVICE_ID = { type: "string", description: "Máy Windows chạy lệnh (từ list_machines). Bỏ trống = máy đang online." };
+const CLOSE_WHEN_DONE = { type: "boolean", description: "Xong việc cuối cùng của tài khoản thì tự đóng cửa sổ" };
+
+/** The machine to run on: the one asked for, else the online one (the most recently seen). */
+async function pickDevice(owner: number, wanted: unknown): Promise<string> {
+  const st = await service.browserState(owner);
+  const online = st.devices.filter((d) => d.lastSeenAt >= st.now - 60).sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+  if (typeof wanted === "string" && wanted) {
+    if (!st.devices.some((d) => d.id === wanted)) bad("Không tìm thấy máy Windows này (xem list_machines)");
+    return wanted;
+  }
+  if (!online.length) bad(`Chưa có máy Windows online. Cài chương trình: ${AGENT_RELEASE.url} (giải nén, mở Setup.vbs, đăng nhập).`);
+  return online[0].id;
+}
+
+/** Queue one kind of job for many accounts (the website takes 20 per request). */
+async function queueAll(owner: number, kind: string, ids: number[], extra: Args) {
+  const results: Array<{ account_id: number; ok: boolean; error?: string }> = [];
+  for (let i = 0; i < ids.length; i += 20) {
+    const r = await service.queue(owner, { kind, ids: ids.slice(i, i + 20), autofill: true, ...extra });
+    for (const x of r.results) results.push({ account_id: x.id, ok: x.ok, ...(x.error ? { error: x.error } : {}) });
+  }
+  return { queued: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok), note: "Đã xếp hàng. Dùng get_browser_status để theo dõi từng bước." };
+}
+
+const parse = (s: string | null | undefined) => { try { return s ? JSON.parse(s) : null; } catch { return null; } };
+
+// ── tools ───────────────────────────────────────────────────────────────────────────────────
+export const TOOLS: Tool[] = [
+  {
+    name: "list_accounts", title: "Danh sách tài khoản TikTok",
+    description: "Liệt kê tài khoản TikTok của người dùng: id, username, nhóm, trạng thái, follower/video, trình duyệt (đã lưu đăng nhập / đang mở). Lọc theo tên hoặc nhóm.",
+    inputSchema: obj({ search: { type: "string", description: "Một phần username" }, group_id: { type: "integer", description: "Chỉ nhóm này (từ list_groups); 0 = không nhóm" }, limit: { type: "integer", minimum: 1, maximum: 200, default: 50 }, offset: { type: "integer", minimum: 0, default: 0 } }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    run: async (owner, a) => {
+      const limit = a.limit == null ? 50 : intArg(a.limit, "limit", 1, 200), offset = a.offset == null ? 0 : intArg(a.offset, "offset", 0);
+      const where = [eq(accounts.ownerUserId, owner)];
+      if (typeof a.search === "string" && a.search.trim()) where.push(like(accounts.username, `%${a.search.trim().slice(0, 80)}%`));
+      if (a.group_id != null) where.push(Number(a.group_id) === 0 ? sql`${accounts.groupId} IS NULL` : eq(accounts.groupId, intArg(a.group_id, "group_id")));
+      const rows = await db.select({
+        id: accounts.id, username: accounts.username, group: groups.name, status: statuses.name,
+        followers: accounts.followerCount, videos: accounts.videoCount, browser: profiles.status, savedLoginAt: profiles.loggedInAt,
+      }).from(accounts)
+        .leftJoin(groups, eq(groups.id, accounts.groupId)).leftJoin(statuses, eq(statuses.id, accounts.statusId))
+        .leftJoin(profiles, eq(profiles.accountId, accounts.id))
+        .where(and(...where)).orderBy(asc(accounts.username)).limit(limit).offset(offset);
+      const [{ total }] = await db.select({ total: sql<number>`count(*)` }).from(accounts).where(and(...where));
+      return { total: Number(total), offset, accounts: rows.map((r) => ({ ...r, browser: r.browser ?? "chưa có trình duyệt", savedLogin: !!r.savedLoginAt, savedLoginAt: undefined })) };
+    },
+  },
+  {
+    name: "list_groups", title: "Danh sách nhóm",
+    description: "Các nhóm tài khoản TikTok (id, tên, số tài khoản).",
+    inputSchema: obj({}), annotations: { readOnlyHint: true, openWorldHint: false },
+    run: async (owner) => ({
+      groups: await db.select({ id: groups.id, name: groups.name, accounts: sql<number>`(SELECT count(*) FROM accounts a WHERE a.group_id = ${groups.id} AND a.owner_user_id = ${owner})` })
+        .from(groups).where(eq(groups.ownerUserId, owner)).orderBy(asc(groups.name)),
+    }),
+  },
+  {
+    name: "list_machines", title: "Máy Windows",
+    description: "Các máy Windows đã kết nối: id, tên, phiên bản chương trình, online hay không, số cửa sổ tối đa, có bản mới không.",
+    inputSchema: obj({}), annotations: { readOnlyHint: true, openWorldHint: false },
+    run: async (owner) => {
+      const st = await service.browserState(owner);
+      return {
+        latestVersion: AGENT_RELEASE.version, download: AGENT_RELEASE.url,
+        machines: st.devices.map((d) => ({ id: d.id, name: d.name, version: d.version, online: d.lastSeenAt >= st.now - 60, lastSeen: new Date(d.lastSeenAt * 1000).toISOString(), maxWindows: d.maxWindows, outdated: agentOutdated(d.version) })),
+      };
+    },
+  },
+  {
+    name: "get_browser_status", title: "Trạng thái trình duyệt",
+    description: "Trạng thái trình duyệt của tài khoản: cửa sổ (đang mở / đã đăng nhập), việc đang chạy và bước hiện tại (đăng nhập, chờ mã email, tải video 35%…), việc đang chờ, kết quả gần nhất (đã đăng 3/3, lỗi gì).",
+    inputSchema: obj({ account_ids: { ...ACCOUNT_IDS, description: "Bỏ trống = các tài khoản có hoạt động trong 24 giờ" } }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    run: async (owner, a) => {
+      const st = await service.browserState(owner);
+      const wanted = a.account_ids == null ? null : new Set(idList(a.account_ids));
+      const ids = new Set<number>([...st.profiles.map((p) => p.accountId), ...st.jobs.map((j) => j.accountId).filter((v): v is number => v != null)]);
+      const out = [];
+      for (const id of ids) {
+        if (wanted && !wanted.has(id)) continue;
+        const p = st.profiles.find((x) => x.accountId === id);
+        const mine = st.jobs.filter((j) => j.accountId === id); // newest first
+        const running = mine.filter((j) => j.state === "running").map((j) => ({ job_id: j.id, kind: j.kind, step: parse(j.step), progress: parse(j.result) }));
+        const waiting = mine.filter((j) => j.state === "queued" || j.state === "claimed").map((j) => ({ job_id: j.id, kind: j.kind }));
+        const last = mine.find((j) => ["done", "error"].includes(j.state) && j.kind !== "close");
+        out.push({
+          account_id: id, username: p?.username ?? mine[0]?.username ?? null,
+          window: p ? p.status : "chưa có", savedLogin: !!p?.loggedInAt,
+          running, waiting,
+          last: last ? { kind: last.kind, state: last.state, error: last.error, result: parse(last.result), at: new Date(last.createdAt * 1000).toISOString() } : null,
+        });
+      }
+      if (wanted) for (const id of wanted) if (!ids.has(id)) out.push({ account_id: id, window: "chưa có", running: [], waiting: [], last: null });
+      return { accounts: out };
+    },
+  },
+  {
+    name: "list_post_scenarios", title: "Kịch bản đăng bài",
+    description: "Các kịch bản đăng đã lưu (thư mục video chung, caption, số bài mỗi tài khoản, giờ đăng). Dùng id cho post_videos.",
+    inputSchema: obj({}), annotations: { readOnlyHint: true, openWorldHint: false },
+    run: async (owner) => service.listScenarios(owner),
+  },
+  {
+    name: "list_proxies", title: "Proxy",
+    description: "Các proxy đã lưu: id, tên, nhóm proxy, máy chủ, bật/tắt. Dùng nhóm proxy cho distribute_proxies.",
+    inputSchema: obj({}), annotations: { readOnlyHint: true, openWorldHint: false },
+    run: async (owner) => ({
+      proxies: await db.select({ id: proxies.id, name: proxies.name, group: proxies.groupName, server: proxies.server, enabled: proxies.enabled })
+        .from(proxies).where(eq(proxies.ownerUserId, owner)).orderBy(asc(proxies.groupName), asc(proxies.name)),
+    }),
+  },
+  {
+    name: "list_jobs", title: "Lịch sử lệnh",
+    description: "Các lệnh trình duyệt gần đây (mới nhất trước): loại, tài khoản, trạng thái, lỗi, kết quả. Lọc chỉ lệnh đang chờ/đang chạy.",
+    inputSchema: obj({ active_only: { type: "boolean", default: false }, limit: { type: "integer", minimum: 1, maximum: 100, default: 30 } }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    run: async (owner, a) => {
+      const where = [eq(jobs.ownerUserId, owner)];
+      if (a.active_only === true) where.push(inArray(jobs.state, ["queued", "claimed", "running"]));
+      const rows = await db.select({ id: jobs.id, kind: jobs.kind, state: jobs.state, error: jobs.error, result: jobs.result, step: jobs.step, createdAt: jobs.createdAt, accountId: jobs.accountId, username: accounts.username })
+        .from(jobs).leftJoin(accounts, eq(accounts.id, jobs.accountId)).where(and(...where)).orderBy(desc(jobs.createdAt))
+        .limit(a.limit == null ? 30 : intArg(a.limit, "limit", 1, 100));
+      return { jobs: rows.map((j) => ({ job_id: j.id, kind: j.kind, account_id: j.accountId, username: j.username, state: j.state, error: j.error, result: parse(j.result), step: parse(j.step), at: new Date(j.createdAt * 1000).toISOString() })) };
+    },
+  },
+  {
+    name: "open_browser", title: "Mở trình duyệt",
+    description: "Mở trình duyệt TikTok của các tài khoản trên máy Windows (dùng đăng nhập đã lưu, hoặc tự đăng nhập — lấy mã email tự động). Cửa sổ giữ mở.",
+    inputSchema: obj({ account_ids: ACCOUNT_IDS, device_id: DEVICE_ID }, ["account_ids"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    run: async (owner, a) => queueAll(owner, "open", idList(a.account_ids), { deviceId: await pickDevice(owner, a.device_id), order: 0 }),
+  },
+  {
+    name: "close_browser", title: "Đóng trình duyệt",
+    description: "Đóng cửa sổ trình duyệt của các tài khoản (dừng việc đang chạy trong đó).",
+    inputSchema: obj({ account_ids: ACCOUNT_IDS, device_id: DEVICE_ID }, ["account_ids"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    run: async (owner, a) => queueAll(owner, "close", idList(a.account_ids), { deviceId: await pickDevice(owner, a.device_id) }),
+  },
+  {
+    name: "post_videos", title: "Đăng bài theo kịch bản",
+    description: "Đăng video lên TikTok cho các tài khoản theo một kịch bản đã lưu (list_post_scenarios): video chia từ thư mục chung, mỗi video đăng 1 lần; đăng ngay hoặc hẹn giờ theo kịch bản.",
+    inputSchema: obj({ account_ids: ACCOUNT_IDS, scenario_id: { type: "integer", description: "id kịch bản (list_post_scenarios)" }, close_when_done: CLOSE_WHEN_DONE, device_id: DEVICE_ID }, ["account_ids", "scenario_id"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    run: async (owner, a) => {
+      // The scenario's times are Vietnam time: "today" starts at Vietnam midnight.
+      const dayEpoch = Math.floor((now() + 7 * 3600) / 86400) * 86400 - 7 * 3600;
+      return queueAll(owner, "post", idList(a.account_ids), { deviceId: await pickDevice(owner, a.device_id), scenarioId: intArg(a.scenario_id, "scenario_id"), dayEpoch, closeWhenDone: a.close_when_done === true, order: 4 });
+    },
+  },
+  {
+    name: "hide_posts", title: "Ẩn bài (Chỉ mình tôi)",
+    description: "Chuyển TOÀN BỘ bài công khai của các tài khoản sang Chỉ mình tôi trong TikTok Studio. Thay đổi tài khoản thật — hỏi người dùng trước.",
+    inputSchema: obj({ account_ids: ACCOUNT_IDS, close_when_done: CLOSE_WHEN_DONE, device_id: DEVICE_ID }, ["account_ids"]),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    run: async (owner, a) => queueAll(owner, "hide", idList(a.account_ids), { deviceId: await pickDevice(owner, a.device_id), closeWhenDone: a.close_when_done === true, order: 3 }),
+  },
+  {
+    name: "browse_feed", title: "Lướt feed",
+    description: "Lướt For You như người thật (xem video, thỉnh thoảng thả tim) trong một số phút.",
+    inputSchema: obj({ account_ids: ACCOUNT_IDS, minutes: { type: "integer", minimum: 1, maximum: 60, default: 5 }, like_percent: { type: "integer", minimum: 0, maximum: 60, default: 15 }, close_when_done: CLOSE_WHEN_DONE, device_id: DEVICE_ID }, ["account_ids"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    run: async (owner, a) => queueAll(owner, "feed", idList(a.account_ids), {
+      deviceId: await pickDevice(owner, a.device_id), order: 5, closeWhenDone: a.close_when_done === true,
+      durationMs: (a.minutes == null ? 5 : intArg(a.minutes, "minutes", 1, 60)) * 60000, likeRate: (a.like_percent == null ? 15 : intArg(a.like_percent, "like_percent", 0, 60)) / 100,
+    }),
+  },
+  {
+    name: "rename_accounts", title: "Đổi username",
+    description: "Đổi username TikTok (2–24 ký tự: chữ, số, _ và .). Tên đã có người dùng thì tự thêm số. TikTok chỉ cho đổi 30 ngày một lần — hỏi người dùng trước.",
+    inputSchema: obj({ renames: { type: "array", minItems: 1, maxItems: 200, items: obj({ account_id: { type: "integer" }, username: { type: "string" } }, ["account_id", "username"]) }, close_when_done: CLOSE_WHEN_DONE, device_id: DEVICE_ID }, ["renames"]),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    run: async (owner, a) => {
+      if (!Array.isArray(a.renames) || !a.renames.length) bad("renames: cần danh sách {account_id, username}");
+      const renameTo: Record<string, string> = {};
+      for (const r of a.renames as Args[]) renameTo[String(intArg(r?.account_id, "account_id"))] = String(r?.username ?? "").trim().replace(/^@/, "");
+      return queueAll(owner, "rename", Object.keys(renameTo).map(Number), { deviceId: await pickDevice(owner, a.device_id), renameTo, closeWhenDone: a.close_when_done === true, order: 1 });
+    },
+  },
+  {
+    name: "distribute_proxies", title: "Chia đều nhóm proxy",
+    description: "Gán cho mỗi tài khoản một proxy riêng trong một nhóm proxy, chia đều (proxy ít tài khoản nhất được chia trước). Áp dụng từ lần mở trình duyệt tới.",
+    inputSchema: obj({ proxy_group: { type: "string", description: "Tên nhóm proxy (list_proxies)" }, account_ids: ACCOUNT_IDS }, ["proxy_group", "account_ids"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    run: async (owner, a) => service.distributeProxies(owner, { groupName: a.proxy_group, ids: idList(a.account_ids, "account_ids", 500) }),
+  },
+  {
+    name: "register_accounts", title: "Đăng ký tài khoản TikTok",
+    description: "Tạo tài khoản từ danh sách hộp thư (mỗi dòng: email|mật khẩu|refresh_token|client_id hoặc email|mật khẩu, tối đa 20) và mở trình duyệt đăng ký trên máy Windows. Chương trình tự điền và lấy mã email; NGƯỜI DÙNG phải tự giải captcha trong cửa sổ.",
+    inputSchema: obj({ mailboxes: { type: "string", description: "Các dòng hộp thư, cách nhau bởi xuống dòng" }, group_id: { type: "integer" }, proxy_group: { type: "string" }, device_id: DEVICE_ID }, ["mailboxes"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    run: async (owner, a) => service.createRegistrations(owner, { lines: a.mailboxes, groupId: a.group_id ?? null, proxyGroup: a.proxy_group ?? null, deviceId: await pickDevice(owner, a.device_id) }),
+  },
+  {
+    name: "cancel_job", title: "Hủy lệnh đang chờ",
+    description: "Hủy một lệnh chưa chạy (đang chờ máy nhận). Lệnh đang chạy thì dùng close_browser.",
+    inputSchema: obj({ job_id: { type: "string" } }, ["job_id"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    run: async (owner, a) => {
+      if (typeof a.job_id !== "string" || !a.job_id) bad("job_id: bắt buộc (từ list_jobs)");
+      return service.cancel(owner, a.job_id as string);
+    },
+  },
+];
+
+// ── JSON-RPC ────────────────────────────────────────────────────────────────────────────────
+type Rpc = { jsonrpc?: string; id?: string | number | null; method?: string; params?: Args };
+const ok = (id: Rpc["id"], result: unknown) => ({ jsonrpc: "2.0", id: id ?? null, result });
+const err = (id: Rpc["id"], code: number, message: string) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
+
+/** Handle one JSON-RPC message for this owner. Returns null for notifications (no reply). */
+export async function handleRpc(owner: number, msg: Rpc): Promise<object | null> {
+  if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") return err(msg?.id, -32600, "Invalid Request");
+  const isNotification = msg.id === undefined;
+  if (isNotification) return null; // notifications/initialized, notifications/cancelled…
+  switch (msg.method) {
+    case "initialize": {
+      const asked = typeof msg.params?.protocolVersion === "string" ? msg.params.protocolVersion : "";
+      return ok(msg.id, {
+        protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[0],
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: SERVER_INFO, instructions: INSTRUCTIONS,
+      });
+    }
+    case "ping": return ok(msg.id, {});
+    case "tools/list":
+      return ok(msg.id, { tools: TOOLS.map(({ run: _run, ...t }) => t) });
+    case "tools/call": {
+      const name = msg.params?.name;
+      const tool = TOOLS.find((t) => t.name === name);
+      if (!tool) return err(msg.id, -32602, `Không có công cụ ${String(name)}`);
+      const args = (msg.params?.arguments && typeof msg.params.arguments === "object" ? msg.params.arguments : {}) as Args;
+      try {
+        const data = await tool.run(owner, args);
+        return ok(msg.id, { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError: false });
+      } catch (e) {
+        // Tool errors go back to Claude as a result it can read and act on (not a protocol error).
+        const message = e instanceof AuthError ? e.message : "Lỗi máy chủ khi chạy công cụ";
+        return ok(msg.id, { content: [{ type: "text", text: message }], isError: true });
+      }
+    }
+    default:
+      return err(msg.id, -32601, `Method not found: ${msg.method}`);
+  }
+}

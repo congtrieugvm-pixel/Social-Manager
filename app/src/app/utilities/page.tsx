@@ -6,6 +6,7 @@ import { getCurrentUser } from "@/lib/auth";
 import release from "@/generated/extension-release.json";
 import { AGENT_RELEASE } from "@/lib/agent-release";
 import ExtKeyCard from "./ext-key";
+import McpKeyCard from "./mcp-key";
 import styles from "./utilities.module.css";
 
 export const metadata: Metadata = { title: "Tiện ích · Social Manager" };
@@ -22,7 +23,7 @@ export default async function UtilitiesPage() {
           <span className="eyebrow">Công cụ cho công việc hằng ngày</span>
           <h1 className="h1-serif">Tiện ích</h1>
         </div>
-        <span className={styles.count}><Puzzle size={15} aria-hidden="true" />2 tiện ích</span>
+        <span className={styles.count}><Puzzle size={15} aria-hidden="true" />3 tiện ích</span>
       </header>
 
       <div className={styles.grid}>
@@ -117,6 +118,7 @@ export default async function UtilitiesPage() {
         </aside>
 
         <ExtKeyCard />
+        <McpKeyCard />
       </div>
     </div>
   );
