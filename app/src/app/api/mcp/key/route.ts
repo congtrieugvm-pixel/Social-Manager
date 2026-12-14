@@ -1,14 +1,14 @@
 import { NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
-import { db } from "@/lib/db";
-import { appUsers } from "@/lib/db/schema";
 import { getOwnerId } from "@/lib/scope";
 import { AuthError } from "@/lib/auth";
-import { sha256Hex } from "@/lib/ext-auth";
-import { generateMcpKey } from "@/lib/mcp-auth";
+import { readBody } from "@/lib/req-body";
+import { createMcpKey, listMcpKeys, revokeMcpKey } from "@/lib/mcp-auth";
 
-// The current user's MCP key (session-authenticated, from the Utilities page).
-//   GET → { exists }   POST → { key } (generate/rotate; plaintext returned ONCE)   DELETE → { ok }
+// The current user's MCP keys / Claude connections (session-authenticated, from the Utilities page).
+// Keys never expire; a new key does not affect the others.
+//   GET → { keys: [{ id, label, kind: "key"|"oauth", createdAt, lastUsedAt }] }
+//   POST { label? } → { id, key }  (plaintext returned ONCE)
+//   DELETE ?id= → { ok }            revoke one key / connection
 const noStore = { "Cache-Control": "no-store" };
 const fail = (e: unknown) => e instanceof AuthError
   ? NextResponse.json({ error: e.message }, { status: e.status, headers: noStore })
@@ -16,25 +16,24 @@ const fail = (e: unknown) => e instanceof AuthError
 
 export async function GET() {
   try {
-    const ownerId = await getOwnerId();
-    const [u] = await db.select({ h: appUsers.mcpKeyHash }).from(appUsers).where(eq(appUsers.id, ownerId));
-    return NextResponse.json({ exists: !!u?.h }, { headers: noStore });
+    return NextResponse.json({ keys: await listMcpKeys(await getOwnerId()) }, { headers: noStore });
   } catch (e) { return fail(e); }
 }
 
-export async function POST() {
+export async function POST(req: Request) {
   try {
-    const ownerId = await getOwnerId();
-    const key = generateMcpKey();
-    await db.update(appUsers).set({ mcpKeyHash: await sha256Hex(key) }).where(eq(appUsers.id, ownerId));
-    return NextResponse.json({ key }, { headers: noStore });
+    const owner = await getOwnerId();
+    const body = await readBody<{ label?: unknown }>(req);
+    const label = typeof body.label === "string" && body.label.trim() ? body.label : "MCP key";
+    return NextResponse.json(await createMcpKey(owner, label), { headers: noStore });
   } catch (e) { return fail(e); }
 }
 
-export async function DELETE() {
+export async function DELETE(req: Request) {
   try {
-    const ownerId = await getOwnerId();
-    await db.update(appUsers).set({ mcpKeyHash: null }).where(eq(appUsers.id, ownerId));
-    return NextResponse.json({ ok: true }, { headers: noStore });
+    const owner = await getOwnerId();
+    const id = Number(new URL(req.url).searchParams.get("id"));
+    if (!Number.isSafeInteger(id) || id <= 0) throw new AuthError("Thiếu id key", 400);
+    return NextResponse.json(await revokeMcpKey(owner, id), { headers: noStore });
   } catch (e) { return fail(e); }
 }

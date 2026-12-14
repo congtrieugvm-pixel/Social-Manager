@@ -373,3 +373,29 @@ export const mediaUploadLinks = sqliteTable("media_upload_links", {
   createdAt: integer("created_at").notNull(),
   expiresAt: integer("expires_at").notNull(),
 });
+// MCP keys (migration 0029): never expire, several per user; OAuth connections are rows too.
+export const mcpKeys = sqliteTable("mcp_keys", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  ownerUserId: integer("owner_user_id").notNull(),
+  keyHash: text("key_hash").notNull(),
+  refreshHash: text("refresh_hash"),
+  label: text("label").notNull(),
+  clientId: text("client_id"),
+  createdAt: integer("created_at").notNull(),
+  lastUsedAt: integer("last_used_at"),
+  revokedAt: integer("revoked_at"),
+});
+export const mcpOauthClients = sqliteTable("mcp_oauth_clients", {
+  clientId: text("client_id").primaryKey(),
+  name: text("name"),
+  redirectUris: text("redirect_uris").notNull(),
+  createdAt: integer("created_at").notNull(),
+});
+export const mcpOauthCodes = sqliteTable("mcp_oauth_codes", {
+  codeHash: text("code_hash").primaryKey(),
+  clientId: text("client_id").notNull(),
+  ownerUserId: integer("owner_user_id").notNull(),
+  redirectUri: text("redirect_uri").notNull(),
+  codeChallenge: text("code_challenge").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+});

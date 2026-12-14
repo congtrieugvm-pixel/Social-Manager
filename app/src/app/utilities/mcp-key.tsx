@@ -1,53 +1,57 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Bot, Copy, Check, RefreshCw, Trash2, Loader2 } from "lucide-react";
+import { Bot, Copy, Check, KeyRound, Link2, Plus, Trash2, Loader2 } from "lucide-react";
 import { safeJson } from "@/lib/req-body";
 import styles from "./utilities.module.css";
 
-// "Kết nối Claude (MCP)": the user's MCP key and how to plug the website into Claude Code or
-// claude.ai, so Claude can list accounts and run the browser features for this user.
+// "Kết nối Claude (MCP)": how to plug the website into claude.ai / Claude Code, and the list of
+// keys + Claude connections. Nothing expires: each one works until it is revoked here, and making a
+// new key never cuts the others.
+interface McpKey { id: number; label: string; kind: "key" | "oauth"; createdAt: number; lastUsedAt: number | null }
+
+const when = (s: number | null) => s ? new Date(s * 1000).toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" }) : "chưa dùng";
+
 export default function McpKeyCard() {
-  const [exists, setExists] = useState<boolean | null>(null);
-  const [key, setKey] = useState<string | null>(null); // plaintext, only right after generating
+  const [keys, setKeys] = useState<McpKey[] | null>(null);
+  const [fresh, setFresh] = useState<string | null>(null); // plaintext, only right after making it
+  const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const [origin, setOrigin] = useState("");
 
-  useEffect(() => {
-    setOrigin(window.location.origin);
-    void fetch("/api/mcp/key", { cache: "no-store" }).then(safeJson<{ exists: boolean }>).then((d) => setExists(!!d.exists)).catch(() => setExists(false));
+  const load = useCallback(async () => {
+    const d = await safeJson<{ keys?: McpKey[] }>(await fetch("/api/mcp/key", { cache: "no-store" }));
+    setKeys(d.keys ?? []);
   }, []);
+  useEffect(() => { setOrigin(window.location.origin); void load().catch(() => setKeys([])); }, [load]);
 
-  const rotate = useCallback(async () => {
-    if (exists && !confirm("Tạo key mới? Claude đang dùng key cũ sẽ mất kết nối cho tới khi bạn cập nhật key mới.")) return;
+  const create = useCallback(async () => {
     setBusy(true);
     try {
-      const d = await safeJson<{ key?: string }>(await fetch("/api/mcp/key", { method: "POST" }));
-      if (d.key) { setKey(d.key); setExists(true); }
+      const d = await safeJson<{ key?: string }>(await fetch("/api/mcp/key", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ label: label.trim() || "MCP key" }) }));
+      if (d.key) { setFresh(d.key); setLabel(""); await load(); }
     } finally { setBusy(false); }
-  }, [exists]);
+  }, [label, load]);
 
-  const revoke = useCallback(async () => {
-    if (!confirm("Thu hồi MCP key? Claude sẽ không điều khiển được website nữa.")) return;
+  const revoke = useCallback(async (k: McpKey) => {
+    if (!confirm(`Thu hồi "${k.label}"? Claude dùng ${k.kind === "oauth" ? "kết nối" : "key"} này sẽ mất quyền điều khiển website.`)) return;
     setBusy(true);
-    try { await fetch("/api/mcp/key", { method: "DELETE" }); setExists(false); setKey(null); } finally { setBusy(false); }
-  }, []);
+    try { await fetch(`/api/mcp/key?id=${k.id}`, { method: "DELETE" }); await load(); } finally { setBusy(false); }
+  }, [load]);
 
   const copy = (text: string, which: string) => {
     void navigator.clipboard.writeText(text).then(() => { setCopied(which); setTimeout(() => setCopied(null), 1500); });
   };
 
   const url = `${origin}/api/mcp`;
-  const shownKey = key ?? "<MCP_KEY>";
-  const claudeCode = `claude mcp add --transport http social-manager ${url} --header "Authorization: Bearer ${shownKey}"`;
-  const connectorUrl = `${url}?key=${shownKey}`;
-  const Row = ({ label, value, id, secret = false }: { label: string; value: string; id: string; secret?: boolean }) => (
+  const shownKey = fresh ?? "<MCP_KEY>";
+  const Row = ({ label: l, value, id, secret = false }: { label: string; value: string; id: string; secret?: boolean }) => (
     <div className={styles.field}>
-      <label>{label}</label>
+      <label>{l}</label>
       <div className={styles.copyRow}>
         <code className={secret ? styles.secret : undefined}>{value}</code>
-        <button type="button" className="btn btn-quiet" disabled={!origin} onClick={() => copy(value, id)} aria-label={`Sao chép ${label}`}>
+        <button type="button" className="btn btn-quiet" disabled={!origin} onClick={() => copy(value, id)} aria-label={`Sao chép ${l}`}>
           {copied === id ? <Check size={15} /> : <Copy size={15} />}
         </button>
       </div>
@@ -61,41 +65,53 @@ export default function McpKeyCard() {
         <h2 id="mcp-title">Kết nối Claude điều khiển website</h2>
       </div>
       <p className={styles.description}>
-        Cho <strong>Claude</strong> (Claude Code hoặc claude.ai) xem tài khoản TikTok, máy Windows, trạng thái trình duyệt và
-        <strong> chạy các thao tác</strong>: mở/đóng trình duyệt, đăng bài theo kịch bản, ẩn bài, lướt feed, đổi username, chia proxy,
-        đăng ký tài khoản. Claude làm được đúng những gì bạn làm được trên web, với dữ liệu của bạn.
+        Cho <strong>Claude</strong> làm mọi việc bạn làm trên website, với dữ liệu của bạn: tài khoản TikTok/Facebook, trình duyệt trên máy Windows,
+        đăng bài lên Trang (kèm ảnh tải lên)… <strong>Kết nối một lần, không hết hạn</strong> — chỉ ngừng khi bạn thu hồi bên dưới.
       </p>
 
+      <ol className={styles.steps}>
+        <li><strong>claude.ai / Claude Desktop (khuyên dùng)</strong>
+          <p>Settings → <b>Connectors</b> → <b>Add custom connector</b>, dán địa chỉ dưới đây (không cần key) → bấm <b>Connect</b> → trang web hỏi “Cho phép” → bấm một lần là xong.</p>
+        </li>
+      </ol>
       <Row label="Địa chỉ MCP" value={url} id="url" />
-      {key ? (
-        <Row label="MCP key — chỉ hiện lần này, hãy sao chép ngay" value={key} id="key" secret />
-      ) : (
-        <p className={styles.notice}>
-          {exists === null ? "Đang kiểm tra…" : exists ? "Bạn đã có MCP key. Tạo lại nếu bị lộ hoặc quên — key cũ sẽ ngừng hoạt động." : "Chưa có MCP key. Tạo một key để kết nối Claude."}
-        </p>
-      )}
-      <div className={styles.row}>
-        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void rotate()}>
-          {busy ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />}{exists ? "Tạo lại key" : "Tạo MCP key"}
-        </button>
-        {exists && (
-          <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => void revoke()}>
-            <Trash2 size={16} />Thu hồi
-          </button>
-        )}
-      </div>
-
-      <ol className={styles.steps} style={{ marginTop: 18 }}>
-        <li><strong>Claude Code</strong><p>Chạy lệnh này trong terminal{key ? "" : " (thay <MCP_KEY> bằng key của bạn)"}:</p></li>
-      </ol>
-      <Row label="Lệnh thêm MCP" value={claudeCode} id="cc" secret={!!key} />
       <ol className={styles.steps} start={2}>
-        <li><strong>claude.ai</strong><p>Settings → <b>Connectors</b> → <b>Add custom connector</b>, dán địa chỉ này (đã kèm key):</p></li>
+        <li><strong>Claude Code</strong><p>Chạy lệnh dưới, rồi gõ <code>/mcp</code> trong Claude Code để bấm đăng nhập (cũng chỉ một lần). Hoặc dùng key: tạo key bên dưới, thêm <code>--header &quot;Authorization: Bearer &lt;MCP_KEY&gt;&quot;</code>.</p></li>
       </ol>
-      <Row label="URL connector" value={connectorUrl} id="ai" secret={!!key} />
+      <Row label="Lệnh thêm MCP" value={`claude mcp add --transport http social-manager ${url}`} id="cc" />
+
+      <div style={{ borderTop: "1px solid var(--line)", marginTop: 14, paddingTop: 12, display: "grid", gap: 10 }}>
+        <b style={{ fontSize: 13.5 }}>Key và kết nối đang hoạt động</b>
+        {keys === null ? <p className={styles.notice}>Đang tải…</p>
+          : keys.length === 0 ? <p className={styles.notice}>Chưa có. Kết nối từ Claude (bước 1) hoặc tạo key.</p>
+          : <div style={{ display: "grid", gap: 6 }}>
+              {keys.map((k) => (
+                <div key={k.id} style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 13, padding: "6px 8px", border: "1px solid var(--line)", borderRadius: 8 }}>
+                  {k.kind === "oauth" ? <Link2 size={15} aria-label="Kết nối OAuth" /> : <KeyRound size={15} aria-label="Key" />}
+                  <span style={{ minWidth: 0, flex: 1 }}>
+                    <span style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{k.label}</span>
+                    <small style={{ color: "var(--muted)" }}>tạo {when(k.createdAt)} · dùng gần nhất {when(k.lastUsedAt)} · không hết hạn</small>
+                  </span>
+                  <button type="button" className="btn btn-quiet" disabled={busy} onClick={() => void revoke(k)} aria-label={`Thu hồi ${k.label}`} title="Thu hồi">
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              ))}
+            </div>}
+        {fresh && <>
+          <Row label="Key mới — chỉ hiện lần này, sao chép ngay" value={fresh} id="key" secret />
+          <Row label="Lệnh Claude Code kèm key" value={`claude mcp add --transport http social-manager ${url} --header "Authorization: Bearer ${shownKey}"`} id="cck" secret />
+          <Row label="Hoặc URL connector kèm key" value={`${url}?key=${shownKey}`} id="ai" secret />
+        </>}
+        <div className={styles.row}>
+          <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Tên key (vd: Claude Code máy văn phòng)" maxLength={80} style={{ flex: "1 1 200px" }} />
+          <button type="button" className="btn" disabled={busy} onClick={() => void create()}>
+            {busy ? <Loader2 size={16} className="spin" /> : <Plus size={16} />}Tạo key mới
+          </button>
+        </div>
+      </div>
       <p className={styles.notice}>
-        Key cho phép điều khiển mọi thao tác như chính bạn — giữ kín, không gửi cho người khác. Ẩn bài và đổi username thay đổi tài khoản
-        thật; Claude được dặn hỏi lại bạn trước khi làm. Thu hồi key bất cứ lúc nào để cắt kết nối.
+        Key / kết nối cho phép điều khiển mọi thao tác như chính bạn — giữ kín. Tạo key mới không ảnh hưởng key cũ. Thu hồi bất cứ lúc nào để cắt kết nối đó.
       </p>
     </aside>
   );

@@ -22,6 +22,8 @@ export function middleware(req: NextRequest) {
 
   // "Tải ảnh lên" by link: the token in the URL is the permission (checked by /api/media).
   if (pathname === "/tai-anh") return NextResponse.next();
+  // OAuth discovery documents for MCP clients (public).
+  if (pathname.startsWith("/.well-known/")) return NextResponse.next();
 
   if (PUBLIC_PAGE_PATHS.has(pathname)) {
     if (hasSession) {
@@ -45,7 +47,8 @@ export function middleware(req: NextRequest) {
     }
     const login = new URL("/login", req.url);
     if (pathname && pathname !== "/") {
-      login.searchParams.set("from", pathname);
+      // The Claude consent page needs its query (client_id, redirect_uri, PKCE…) after sign-in.
+      login.searchParams.set("from", pathname === "/mcp-authorize" ? pathname + req.nextUrl.search : pathname);
     }
     return NextResponse.redirect(login);
   }

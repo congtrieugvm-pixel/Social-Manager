@@ -568,17 +568,83 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     assert.ok(foreign.isError || foreign.structuredContent.queued === 0, 'cannot touch another user\'s account');
     assert.equal((await call(1, 'tools/call', { name: 'nope', arguments: {} })).error.code, -32602);
     assert.equal((await call(1, 'resources/list')).error.code, -32601);
-    // Keys: header or ?key=, hashed; wrong / revoked → 401.
+    // Keys: header or ?key=, hashed, never expire; several per user; a new one keeps the old; revoke = 401.
     const auth = load('src/lib/mcp-auth.ts');
-    const ext = load('src/lib/ext-auth.ts');
-    const key = auth.generateMcpKey();
-    assert.match(key, /^smm_[A-Za-z0-9_-]{43}$/);
-    sqlite.prepare('UPDATE app_users SET mcp_key_hash=? WHERE id=1').run(await ext.sha256Hex(key));
-    assert.equal(await auth.requireMcpKey(new Request('https://x/api/mcp', { headers: { Authorization: `Bearer ${key}` } })), 1);
-    assert.equal(await auth.requireMcpKey(new Request(`https://x/api/mcp?key=${key}`)), 1);
+    const k1 = await auth.createMcpKey(1, 'Claude Code');
+    assert.match(k1.key, /^smm_[A-Za-z0-9_-]{43}$/);
+    assert.equal(row('mcp_keys').some(r => r.key_hash.includes(k1.key) || r.key_hash === k1.key), false, 'only the hash is stored');
+    assert.equal(await auth.requireMcpKey(new Request('https://x/api/mcp', { headers: { Authorization: `Bearer ${k1.key}` } })), 1);
+    assert.equal(await auth.requireMcpKey(new Request(`https://x/api/mcp?key=${k1.key}`)), 1);
     await assert.rejects(auth.requireMcpKey(new Request('https://x/api/mcp', { headers: { Authorization: 'Bearer smm_wrong' } })), e => e.status === 401);
-    sqlite.exec('UPDATE app_users SET mcp_key_hash=NULL WHERE id=1');
-    await assert.rejects(auth.requireMcpKey(new Request(`https://x/api/mcp?key=${key}`)), e => e.status === 401, 'revoked');
+    const k2 = await auth.createMcpKey(1, 'claude.ai');
+    assert.equal(await auth.requireMcpKey(new Request(`https://x/api/mcp?key=${k1.key}`)), 1, 'a new key does not cut the old one');
+    // "Never expires": a key last used a year ago still works.
+    sqlite.prepare('UPDATE mcp_keys SET created_at=1, last_used_at=1 WHERE id=?').run(k1.id);
+    assert.equal(await auth.requireMcpKey(new Request(`https://x/api/mcp?key=${k1.key}`)), 1);
+    assert.deepEqual((await auth.listMcpKeys(1)).map(k => k.label).sort(), ['Claude Code', 'claude.ai']);
+    await assert.rejects(auth.revokeMcpKey(2, k1.id), e => e.status === 404, "someone else's key");
+    await auth.revokeMcpKey(1, k1.id);
+    await assert.rejects(auth.requireMcpKey(new Request(`https://x/api/mcp?key=${k1.key}`)), e => e.status === 401, 'revoked');
+    assert.equal(await auth.requireMcpKey(new Request(`https://x/api/mcp?key=${k2.key}`)), 1, 'the other key still works');
+    // A locked user: every key stops.
+    sqlite.exec('UPDATE app_users SET is_active=0 WHERE id=1');
+    await assert.rejects(auth.requireMcpKey(new Request(`https://x/api/mcp?key=${k2.key}`)), e => e.status === 401);
+    sqlite.exec('UPDATE app_users SET is_active=1 WHERE id=1');
+    await auth.revokeMcpKey(1, k2.id);
+  });
+  await test('MCP OAuth "Connect": discovery, registration, consent once, PKCE, token without expiry, refresh keeps it alive, revoke', async () => {
+    const o = load('src/lib/mcp-oauth.ts');
+    const auth = load('src/lib/mcp-auth.ts');
+    const appAuth = load('src/lib/auth.ts');
+    const routeMod = load('src/app/api/mcp-oauth/[...path]/route.ts');
+    const origin = 'https://site.test';
+    const call = (method, p, body, headers = {}) => routeMod[method](new Request(`${origin}/api/mcp-oauth/${p}`, { method, headers, ...(body != null ? { body } : {}) }), { params: Promise.resolve({ path: p.split('/') }) });
+    const meta = await (await call('GET', 'server-metadata')).json();
+    assert.equal(meta.authorization_endpoint, `${origin}/mcp-authorize`); assert.deepEqual(meta.code_challenge_methods_supported, ['S256']);
+    assert.equal((await (await call('GET', 'resource-metadata')).json()).resource, `${origin}/api/mcp`);
+    // claude.ai registers itself.
+    const reg = await call('POST', 'register', JSON.stringify({ client_name: 'Claude', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] }), { 'content-type': 'application/json' });
+    assert.equal(reg.status, 201); const client = await reg.json();
+    assert.equal((await call('POST', 'register', JSON.stringify({ redirect_uris: ['http://evil.example/cb'] }))).status, 400, 'plain http only to localhost');
+    // The consent page's check; a wrong redirect is refused (shown, never redirected to).
+    const verifier = 'v'.repeat(20) + require('node:crypto').randomBytes(24).toString('hex');
+    const challenge = require('node:crypto').createHash('sha256').update(verifier).digest('base64url');
+    const params = { client_id: client.client_id, redirect_uri: 'https://claude.ai/api/mcp/auth_callback', response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256', state: 'st8' };
+    await assert.rejects(o.checkAuthorize({ ...params, redirect_uri: 'https://evil.example/cb' }), /không khớp/);
+    // Approve: only from this site's page, signed in.
+    const form = new URLSearchParams({ ...params, decision: 'allow' }).toString();
+    assert.equal((await appAuth.runAsUser(1, () => call('POST', 'approve', form, { origin: 'https://evil.example', 'content-type': 'application/x-www-form-urlencoded' }))).status, 403);
+    const ok = await appAuth.runAsUser(1, () => call('POST', 'approve', form, { origin, 'content-type': 'application/x-www-form-urlencoded' }));
+    assert.equal(ok.status, 303);
+    const back = new URL(ok.headers.get('location'));
+    assert.equal(back.origin + back.pathname, 'https://claude.ai/api/mcp/auth_callback'); assert.equal(back.searchParams.get('state'), 'st8');
+    const code = back.searchParams.get('code');
+    // Token: wrong PKCE refused (and the code is then used up); right PKCE → a token with NO expiry.
+    const tokenReq = (fields) => call('POST', 'token', new URLSearchParams(fields).toString(), { 'content-type': 'application/x-www-form-urlencoded' });
+    const tok = await tokenReq({ grant_type: 'authorization_code', code, client_id: client.client_id, redirect_uri: params.redirect_uri, code_verifier: verifier });
+    assert.equal(tok.status, 200, await tok.clone().text()); const t = await tok.json();
+    assert.match(t.access_token, /^smm_/); assert.equal(t.token_type, 'Bearer'); assert.equal('expires_in' in t, false, 'never expires');
+    assert.equal((await tokenReq({ grant_type: 'authorization_code', code, client_id: client.client_id, redirect_uri: params.redirect_uri, code_verifier: verifier })).status, 400, 'a code works once');
+    assert.equal(await auth.requireMcpKey(new Request(`${origin}/api/mcp`, { headers: { Authorization: `Bearer ${t.access_token}` } })), 1);
+    assert.equal((await auth.listMcpKeys(1)).find(k => k.kind === 'oauth').label, 'Claude (kết nối OAuth)');
+    // A second approval with a bad verifier fails.
+    const ok2 = await appAuth.runAsUser(1, () => call('POST', 'approve', form, { origin, 'content-type': 'application/x-www-form-urlencoded' }));
+    const code2 = new URL(ok2.headers.get('location')).searchParams.get('code');
+    assert.equal((await tokenReq({ grant_type: 'authorization_code', code: code2, client_id: client.client_id, redirect_uri: params.redirect_uri, code_verifier: 'x'.repeat(50) })).status, 400);
+    // Refresh: new access token, SAME refresh token (works again and again).
+    const r1 = await (await tokenReq({ grant_type: 'refresh_token', refresh_token: t.refresh_token, client_id: client.client_id })).json();
+    assert.equal(r1.refresh_token, t.refresh_token); assert.notEqual(r1.access_token, t.access_token);
+    const r2 = await (await tokenReq({ grant_type: 'refresh_token', refresh_token: t.refresh_token })).json();
+    assert.equal(await auth.requireMcpKey(new Request(`${origin}/api/mcp`, { headers: { Authorization: `Bearer ${r2.access_token}` } })), 1);
+    // Revoke the connection on the website: token and refresh both stop.
+    const conn = (await auth.listMcpKeys(1)).find(k => k.kind === 'oauth');
+    await auth.revokeMcpKey(1, conn.id);
+    await assert.rejects(auth.requireMcpKey(new Request(`${origin}/api/mcp`, { headers: { Authorization: `Bearer ${r2.access_token}` } })), e => e.status === 401);
+    assert.equal((await tokenReq({ grant_type: 'refresh_token', refresh_token: t.refresh_token })).status, 400);
+    // The MCP endpoint's 401 tells clients where OAuth lives.
+    const mcpRoute = load('src/app/api/mcp/route.ts');
+    const unauth = await mcpRoute.POST(new Request(`${origin}/api/mcp`, { method: 'POST', body: '{}' }));
+    assert.equal(unauth.status, 401); assert.match(unauth.headers.get('www-authenticate'), /resource_metadata="https:\/\/site\.test\/\.well-known\/oauth-protected-resource"/);
   });
   await test('Đăng bài lên Page: checks, token fallback on permission, never posts twice, photos, schedule, MCP tools', async () => {
     const pp = load('src/lib/page-publish.ts');

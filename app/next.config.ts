@@ -1,6 +1,17 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // OAuth discovery for MCP clients (claude.ai "Connect"): RFC 9728 / 8414 well-known documents,
+  // also the path-suffixed forms (/.well-known/oauth-protected-resource/api/mcp).
+  async rewrites() {
+    return [
+      { source: "/.well-known/oauth-protected-resource", destination: "/api/mcp-oauth/resource-metadata" },
+      { source: "/.well-known/oauth-protected-resource/:path*", destination: "/api/mcp-oauth/resource-metadata" },
+      { source: "/.well-known/oauth-authorization-server", destination: "/api/mcp-oauth/server-metadata" },
+      { source: "/.well-known/oauth-authorization-server/:path*", destination: "/api/mcp-oauth/server-metadata" },
+      { source: "/.well-known/openid-configuration", destination: "/api/mcp-oauth/server-metadata" },
+    ];
+  },
   async headers() {
     return [
       {

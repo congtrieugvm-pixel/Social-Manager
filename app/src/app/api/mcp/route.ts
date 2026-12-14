@@ -4,7 +4,8 @@ import { requireMcpKey } from "@/lib/mcp-auth";
 import { handleRpc } from "@/lib/mcp-server";
 
 // MCP endpoint (Streamable HTTP transport, stateless): Claude POSTs JSON-RPC messages, a batch or
-// one, and gets JSON back. Auth: "Authorization: Bearer smm_…" or "?key=smm_…" (Utilities page).
+// one, and gets JSON back. Auth: "Authorization: Bearer smm_…" (a key from the Utilities page, or the token
+// from OAuth "Connect" — lib/mcp-oauth.ts) or "?key=smm_…". Keys never expire; 401 points to OAuth discovery.
 // No server-sent events: every reply is a plain JSON response; GET is therefore 405.
 const headers = { "Cache-Control": "no-store", "Content-Type": "application/json" };
 
@@ -14,7 +15,7 @@ export async function POST(req: Request) {
   catch (e) {
     const message = e instanceof AuthError ? e.message : "Unauthorized";
     return NextResponse.json({ jsonrpc: "2.0", id: null, error: { code: -32001, message } }, {
-      status: 401, headers: { ...headers, "WWW-Authenticate": 'Bearer realm="social-manager-mcp"' },
+      status: 401, headers: { ...headers, "WWW-Authenticate": `Bearer realm="social-manager-mcp", resource_metadata="${new URL(req.url).origin}/.well-known/oauth-protected-resource"` },
     });
   }
   const origin = new URL(req.url).origin;
