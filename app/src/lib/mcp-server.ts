@@ -13,15 +13,18 @@ import { insightPageAssignments, insightPageGroups, insightTokens } from "@/lib/
 import { loadSnapshots } from "@/lib/insight-snapshots";
 import { loadCandidates } from "@/lib/insight-tokens";
 import { callsPerPage, checkPost, publishToPage } from "@/lib/page-publish";
+import { callWebApi, listWebApi } from "@/lib/mcp-api";
 
 export const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const SERVER_INFO = { name: "social-manager", title: "Social Manager", version: "1.0.0" };
 const INSTRUCTIONS = [
-  "Social Manager quản lý tài khoản TikTok và điều khiển trình duyệt trên máy Windows của người dùng.",
+  "Social Manager quản lý tài khoản TikTok, Facebook, Facebook Page (Insight), kênh YouTube (Bookmark Key) và điều khiển trình duyệt trên máy Windows của người dùng.",
   "Mọi thao tác chạy trên máy Windows đã kết nối (xem list_machines); lệnh được xếp hàng, máy nhận trong ~3–15 giây.",
   "Quy trình thường dùng: list_accounts (lấy account_id) → open_browser / post_videos / hide_posts / browse_feed / rename_accounts → get_browser_status để theo dõi từng bước.",
   "Ẩn bài và đổi username thay đổi tài khoản thật (đổi username bị khóa 30 ngày): hỏi lại người dùng trước khi gọi.",
   "Facebook Page: list_facebook_pages (Trang + token quản lý) → publish_to_pages. Bài đăng công khai ngay — đọc lại nội dung và danh sách Trang với người dùng trước khi đăng.",
+  "Mọi tính năng khác của website (sửa/xóa/nhập/xuất tài khoản TikTok, nhóm, trạng thái, proxy, tài khoản Facebook, token & nhóm Trang, tự bình luận, kênh YouTube, NexLev, quản trị người dùng): list_web_api để xem API → call_web_api để gọi, kết quả giống hệt thao tác trên web.",
+  "Trước khi xóa, sửa hàng loạt, chuyển tài khoản, đăng/bình luận công khai: nói rõ sẽ làm gì và chờ người dùng đồng ý.",
   "Trả lời người dùng bằng tiếng Việt.",
 ].join("\n");
 
@@ -31,7 +34,7 @@ interface Tool {
   name: string; title: string; description: string;
   inputSchema: Record<string, unknown>;
   annotations: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
-  run: (owner: number, args: Args) => Promise<unknown>;
+  run: (owner: number, args: Args, origin: string) => Promise<unknown>;
 }
 
 // ── argument helpers ────────────────────────────────────────────────────────────────────────
@@ -323,6 +326,25 @@ export const TOOLS: Tool[] = [
       return service.cancel(owner, a.job_id as string);
     },
   },
+  {
+    name: "list_web_api", title: "Danh sách API của website",
+    description: "Mọi tính năng của website dưới dạng API (TikTok, danh mục, trình duyệt/proxy, Facebook, Insight/Page, YouTube Bookmark, NexLev, quản trị): đường dẫn, phương thức, tham số. Dùng khi các công cụ khác chưa có tính năng cần làm, rồi gọi bằng call_web_api.",
+    inputSchema: obj({ area: { type: "string", description: "Chỉ một khu vực: tiktok | danh-muc | trinh-duyet | facebook | insight | youtube | admin. Bỏ trống = tất cả." } }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    run: async (_owner, a) => listWebApi(a.area),
+  },
+  {
+    name: "call_web_api", title: "Gọi API của website",
+    description: "Thực hiện bất kỳ thao tác nào trên website như chính người dùng (cùng quyền, cùng kiểm tra): đọc, thêm, sửa, xóa tài khoản TikTok/Facebook, nhóm, proxy, token, Trang, kênh YouTube… Lấy path/tham số từ list_web_api. Thao tác xóa/sửa/đăng công khai: xác nhận với người dùng trước.",
+    inputSchema: obj({
+      method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE"] },
+      path: { type: "string", description: "Đường dẫn API, vd accounts, accounts/123, browser/state, insight/tokens (có hoặc không có /api/)" },
+      query: { type: "object", description: "Tham số URL, vd {q: \"abc\", page: 2}", additionalProperties: true },
+      body: { type: "object", description: "Dữ liệu JSON gửi kèm (POST/PUT/PATCH/DELETE)", additionalProperties: true },
+    }, ["method", "path"]),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    run: async (owner, a, origin) => callWebApi(owner, origin, a),
+  },
 ];
 
 // ── JSON-RPC ────────────────────────────────────────────────────────────────────────────────
@@ -331,7 +353,7 @@ const ok = (id: Rpc["id"], result: unknown) => ({ jsonrpc: "2.0", id: id ?? null
 const err = (id: Rpc["id"], code: number, message: string) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
 
 /** Handle one JSON-RPC message for this owner. Returns null for notifications (no reply). */
-export async function handleRpc(owner: number, msg: Rpc): Promise<object | null> {
+export async function handleRpc(owner: number, msg: Rpc, origin = "https://social-manager.local"): Promise<object | null> {
   if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") return err(msg?.id, -32600, "Invalid Request");
   const isNotification = msg.id === undefined;
   if (isNotification) return null; // notifications/initialized, notifications/cancelled…
@@ -353,7 +375,7 @@ export async function handleRpc(owner: number, msg: Rpc): Promise<object | null>
       if (!tool) return err(msg.id, -32602, `Không có công cụ ${String(name)}`);
       const args = (msg.params?.arguments && typeof msg.params.arguments === "object" ? msg.params.arguments : {}) as Args;
       try {
-        const data = await tool.run(owner, args);
+        const data = await tool.run(owner, args, origin);
         return ok(msg.id, { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError: false });
       } catch (e) {
         // Tool errors go back to Claude as a result it can read and act on (not a protocol error).

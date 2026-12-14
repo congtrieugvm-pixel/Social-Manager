@@ -627,6 +627,43 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     const names = (await load('src/lib/mcp-server.ts').handleRpc(1, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).result.tools.map(t => t.name);
     assert.ok(names.includes('list_facebook_pages') && names.includes('publish_to_pages'));
   });
+  await test('MCP call_web_api: every website feature as the key owner only; private routes refused', async () => {
+    const m = load('src/lib/mcp-server.ts');
+    const tool = async (owner, name, args) => (await m.handleRpc(owner, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, 'https://site.test')).result;
+    const api = async (owner, method, p, extra = {}) => {
+      const r = await tool(owner, 'call_web_api', { method, path: p, ...extra });
+      return r.isError ? { error: r.content[0].text } : r.structuredContent;
+    };
+    // The catalog: all areas, filterable.
+    const cat = (await tool(1, 'list_web_api', {})).structuredContent;
+    for (const a of ['tiktok', 'danh-muc', 'trinh-duyet', 'facebook', 'insight', 'youtube', 'admin']) assert.ok(cat.areas.includes(a), a);
+    assert.ok((await tool(1, 'list_web_api', { area: 'insight' })).structuredContent.routes.every(r => r.area === 'insight'));
+    // Reading through the real route handler: only this user's accounts.
+    const mine = await api(1, 'GET', '/api/accounts', { query: { limit: 200 } });
+    assert.equal(mine.status, 200, JSON.stringify(mine));
+    assert.ok(mine.data.accounts.length > 0 && mine.data.accounts.every(a => sqlite.prepare('SELECT owner_user_id o FROM accounts WHERE id=?').get(a.id).o === 1));
+    const q = await api(2, 'GET', 'accounts?q=bob');
+    assert.deepEqual(q.data.accounts.map(a => a.username), ['bob']);
+    // Writing: a group is created for the key owner (body via the same X-Body path as the web).
+    const made = await api(1, 'POST', 'groups', { body: { name: 'Nhóm từ Claude' } });
+    assert.equal(made.status < 300, true, JSON.stringify(made));
+    assert.equal(sqlite.prepare("SELECT owner_user_id o FROM groups WHERE name='Nhóm từ Claude'").get().o, 1);
+    // Another user's account: the route's own owner check answers 404, nothing changes.
+    const foreign = await api(2, 'PATCH', 'accounts/3', { body: { note: 'hack' } });
+    assert.equal(foreign.status, 404, JSON.stringify(foreign));
+    assert.notEqual(sqlite.prepare('SELECT note FROM accounts WHERE id=3').get().note, 'hack');
+    const own = await api(1, 'PATCH', 'accounts/3', { body: { note: 'ghi chú từ Claude' } });
+    assert.equal(own.status, 200, JSON.stringify(own));
+    assert.equal(sqlite.prepare('SELECT note FROM accounts WHERE id=3').get().note, 'ghi chú từ Claude');
+    // The browser routes pass their same-origin check; the Windows program's own routes do not exist here.
+    const st = await api(1, 'GET', 'browser/state');
+    assert.equal(st.status, 200, JSON.stringify(st)); assert.ok(Array.isArray(st.data.devices));
+    for (const p of ['browser/agent/sync', 'browser/release', 'auth/login', 'auth/logout', 'mcp/key', 'mcp', 'ext/key', 'scheduler', 'cron/autocomment', 'oauth/facebook/start', 'accounts/../auth/login'])
+      assert.ok((await api(1, 'POST', p)).error, `${p} must be refused`);
+    assert.match((await api(1, 'PUT', 'groups')).error, /không hỗ trợ PUT/);
+    // Admin-only routes keep their check: a normal user gets 403.
+    assert.equal((await api(1, 'GET', 'admin/users')).status, 403);
+  });
   console.log(`${passed} browser integration scenarios passed (isolated in-memory SQLite).`);
   sqlite.close();
 })().catch(e => { console.error(e); process.exitCode = 1; });

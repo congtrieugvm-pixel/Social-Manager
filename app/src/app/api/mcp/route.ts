@@ -17,15 +17,16 @@ export async function POST(req: Request) {
       status: 401, headers: { ...headers, "WWW-Authenticate": 'Bearer realm="social-manager-mcp"' },
     });
   }
+  const origin = new URL(req.url).origin;
   let body: unknown;
   try { body = JSON.parse(await req.text()); }
   catch { return NextResponse.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, { status: 400, headers }); }
   if (Array.isArray(body)) {
     if (!body.length || body.length > 20) return NextResponse.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Batch phải có 1–20 lệnh" } }, { status: 400, headers });
-    const replies = (await Promise.all(body.map((m) => handleRpc(owner, m)))).filter(Boolean);
+    const replies = (await Promise.all(body.map((m) => handleRpc(owner, m, origin)))).filter(Boolean);
     return replies.length ? NextResponse.json(replies, { headers }) : new NextResponse(null, { status: 202 });
   }
-  const reply = await handleRpc(owner, body as Parameters<typeof handleRpc>[1]);
+  const reply = await handleRpc(owner, body as Parameters<typeof handleRpc>[1], origin);
   return reply ? NextResponse.json(reply, { headers }) : new NextResponse(null, { status: 202 });
 }
 

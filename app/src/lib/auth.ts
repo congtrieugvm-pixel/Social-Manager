@@ -9,6 +9,7 @@ const scryptAsync = promisify(crypto.scrypt) as (
   salt: string | Buffer,
   keylen: number,
 ) => Promise<Buffer>;
+import { AsyncLocalStorage } from "node:async_hooks";
 import { cookies } from "next/headers";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
@@ -85,12 +86,28 @@ export async function deleteAllSessionsForUser(userId: number): Promise<void> {
   await db.delete(appSessions).where(eq(appSessions.userId, userId));
 }
 
+// "Acting as": the MCP bridge (lib/mcp-api.ts) runs a website API route for the user that owns the
+// MCP key, with no session cookie. Inside runAsUser(), getCurrentUser() is that user (same role,
+// same active check) — every route keeps its own permission checks unchanged.
+const actingAs = new AsyncLocalStorage<number>();
+export function runAsUser<T>(userId: number, fn: () => Promise<T>): Promise<T> {
+  return actingAs.run(userId, fn);
+}
+
 /**
  * Reads the session cookie + DB and returns the active user, or null. Stale
  * sessions are deleted lazily. Inactive users return null even if their
- * session row is still valid.
+ * session row is still valid. Inside runAsUser(): that user instead.
  */
 export async function getCurrentUser(): Promise<CurrentUser | null> {
+  const acting = actingAs.getStore();
+  if (acting !== undefined) {
+    const [u] = await db
+      .select({ id: appUsers.id, username: appUsers.username, role: appUsers.role, isActive: appUsers.isActive })
+      .from(appUsers)
+      .where(eq(appUsers.id, acting));
+    return u && u.isActive ? { id: u.id, username: u.username, role: u.role, isActive: true } : null;
+  }
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;
   if (!token) return null;
