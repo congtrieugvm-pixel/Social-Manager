@@ -2235,3 +2235,6 @@ body:has(.bd-pill) .toasts { bottom: 74px; }
 .tb-run-preview em { color: var(--danger, #b42318); font-style: normal; }
 .tb-run-foot { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding-top: 10px; margin-top: 4px; border-top: 1px solid var(--line); }
 .tb-run-problem { flex: 1 1 100%; color: var(--danger, #b42318); font-size: 12px; }
+
+/* Insight › Đăng bài: compose + page picker side by side, stacked on narrow screens */
+@media (max-width: 900px) { .insight-publish { grid-template-columns: 1fr !important; } }

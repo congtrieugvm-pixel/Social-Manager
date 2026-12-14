@@ -580,6 +580,53 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     sqlite.exec('UPDATE app_users SET mcp_key_hash=NULL WHERE id=1');
     await assert.rejects(auth.requireMcpKey(new Request(`https://x/api/mcp?key=${key}`)), e => e.status === 401, 'revoked');
   });
+  await test('Đăng bài lên Page: checks, token fallback on permission, never posts twice, photos, schedule, MCP tools', async () => {
+    const pp = load('src/lib/page-publish.ts');
+    const nowSec = Math.floor(Date.now() / 1000);
+    assert.throws(() => pp.checkPost({}), /cần nội dung/);
+    assert.throws(() => pp.checkPost({ message: 'x', imageUrls: ['ftp://a'] }), /Link ảnh/);
+    assert.throws(() => pp.checkPost({ message: 'x', imageUrls: ['https://a/1.jpg'], videoUrl: 'https://a/v.mp4' }), /ảnh hoặc video/);
+    assert.throws(() => pp.checkPost({ message: 'x', scheduledAt: nowSec + 60 }), /10 phút/);
+    assert.equal(pp.checkPost({ message: ' hi ', scheduledAt: nowSec + 3600 }).scheduledAt, nowSec + 3600);
+    // A fake Graph: token A can read the page but not post (#200); token B posts.
+    const calls = [];
+    const realFetch = global.fetch;
+    let feedError = null;
+    global.fetch = async (url, init = {}) => {
+      const u = new URL(url); const body = init.body ? Object.fromEntries(new URLSearchParams(String(init.body))) : {};
+      const token = u.searchParams.get('access_token') ?? body.access_token;
+      calls.push({ method: init.method ?? 'GET', path: u.pathname, token, body });
+      const json = (status, data) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+      if ((init.method ?? 'GET') === 'GET') return json(200, { access_token: token === 'UA' ? 'PA' : 'PB' });
+      if (u.pathname.endsWith('/photos')) return json(200, { id: `ph${calls.length}` });
+      if (token === 'PA') return json(403, { error: { message: 'Requires pages_manage_posts', code: 200 } });
+      if (feedError) return json(500, { error: feedError });
+      return json(200, { id: '111_222' });
+    };
+    try {
+      const cands = [{ tokenId: 901, label: 'Token A', kind: 'user', fbId: 'u', token: 'UA' }, { tokenId: 902, label: 'Token B', kind: 'user', fbId: 'u', token: 'UB' }];
+      const r = await pp.publishToPage('111', cands, pp.checkPost({ message: 'Xin chào', link: 'https://example.com' }));
+      assert.deepEqual(r, { ok: true, postId: '111_222', via: 'Token B', scheduled: false });
+      assert.equal(calls.filter(c => c.method === 'POST').length, 2, 'A refused (nothing posted), B posted');
+      assert.equal(calls.at(-1).body.link, 'https://example.com');
+      // An unclear failure: reported, NOT retried with another token (could post twice).
+      calls.length = 0; feedError = { message: 'An unexpected error has occurred', code: 1 };
+      const unclear = await pp.publishToPage('333', [cands[1], cands[0]], pp.checkPost({ message: 'x' }));
+      assert.equal(unclear.ok, false); assert.equal(calls.filter(c => c.method === 'POST').length, 1);
+      feedError = null;
+      // Several photos, scheduled: each uploaded unpublished (temporary), one feed post carries them.
+      calls.length = 0;
+      const at = nowSec + 7200;
+      const multi = await pp.publishToPage('444', [cands[1]], pp.checkPost({ message: 'album', imageUrls: ['https://a/1.jpg', 'https://a/2.jpg'], scheduledAt: at }));
+      assert.equal(multi.ok, true); assert.equal(multi.scheduled, true);
+      const posts = calls.filter(c => c.method === 'POST');
+      assert.deepEqual(posts.map(c => c.path.split('/').pop()), ['photos', 'photos', 'feed']);
+      assert.equal(posts[0].body.published, 'false'); assert.equal(posts[0].body.temporary, 'true');
+      assert.equal(posts[2].body.scheduled_publish_time, String(at)); assert.ok(posts[2].body['attached_media[1]'].includes('media_fbid'));
+    } finally { global.fetch = realFetch; }
+    const names = (await load('src/lib/mcp-server.ts').handleRpc(1, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).result.tools.map(t => t.name);
+    assert.ok(names.includes('list_facebook_pages') && names.includes('publish_to_pages'));
+  });
   console.log(`${passed} browser integration scenarios passed (isolated in-memory SQLite).`);
   sqlite.close();
 })().catch(e => { console.error(e); process.exitCode = 1; });

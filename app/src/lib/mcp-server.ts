@@ -9,6 +9,10 @@ import { accounts, groups, statuses, browserProfiles as profiles, browserProxies
 import { AuthError } from "@/lib/auth";
 import * as service from "@/lib/browser-service";
 import { AGENT_RELEASE, agentOutdated } from "@/lib/agent-release";
+import { insightPageAssignments, insightPageGroups, insightTokens } from "@/lib/db/schema";
+import { loadSnapshots } from "@/lib/insight-snapshots";
+import { loadCandidates } from "@/lib/insight-tokens";
+import { callsPerPage, checkPost, publishToPage } from "@/lib/page-publish";
 
 export const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const SERVER_INFO = { name: "social-manager", title: "Social Manager", version: "1.0.0" };
@@ -17,6 +21,7 @@ const INSTRUCTIONS = [
   "Mọi thao tác chạy trên máy Windows đã kết nối (xem list_machines); lệnh được xếp hàng, máy nhận trong ~3–15 giây.",
   "Quy trình thường dùng: list_accounts (lấy account_id) → open_browser / post_videos / hide_posts / browse_feed / rename_accounts → get_browser_status để theo dõi từng bước.",
   "Ẩn bài và đổi username thay đổi tài khoản thật (đổi username bị khóa 30 ngày): hỏi lại người dùng trước khi gọi.",
+  "Facebook Page: list_facebook_pages (Trang + token quản lý) → publish_to_pages. Bài đăng công khai ngay — đọc lại nội dung và danh sách Trang với người dùng trước khi đăng.",
   "Trả lời người dùng bằng tiếng Việt.",
 ].join("\n");
 
@@ -239,6 +244,74 @@ export const TOOLS: Tool[] = [
     inputSchema: obj({ mailboxes: { type: "string", description: "Các dòng hộp thư, cách nhau bởi xuống dòng" }, group_id: { type: "integer" }, proxy_group: { type: "string" }, device_id: DEVICE_ID }, ["mailboxes"]),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     run: async (owner, a) => service.createRegistrations(owner, { lines: a.mailboxes, groupId: a.group_id ?? null, proxyGroup: a.proxy_group ?? null, deviceId: await pickDevice(owner, a.device_id) }),
+  },
+  {
+    name: "list_facebook_pages", title: "Facebook Page",
+    description: "Các Facebook Page người dùng quản lý qua token đã lưu (trang Insight): id, tên, nhóm Trang, token quản lý. Danh sách theo lần đọc gần nhất trên web.",
+    inputSchema: obj({ search: { type: "string", description: "Một phần tên Trang" }, group: { type: "string", description: "Tên nhóm Trang" } }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    run: async (owner, a) => {
+      const [snaps, tokens, groupRows, assigned] = await Promise.all([
+        loadSnapshots(owner, "pages"),
+        db.select({ id: insightTokens.id, label: insightTokens.label, fbName: insightTokens.fbName }).from(insightTokens).where(eq(insightTokens.ownerUserId, owner)),
+        db.select({ id: insightPageGroups.id, name: insightPageGroups.name }).from(insightPageGroups).where(eq(insightPageGroups.ownerUserId, owner)),
+        db.select({ pageId: insightPageAssignments.pageId, groupId: insightPageAssignments.groupId }).from(insightPageAssignments).where(eq(insightPageAssignments.ownerUserId, owner)),
+      ]);
+      const tokenName = new Map(tokens.map((t) => [t.id, t.label?.trim() || t.fbName?.trim() || `Token #${t.id}`]));
+      const groupName = new Map(groupRows.map((g) => [g.id, g.name]));
+      const groupOf = new Map(assigned.map((x) => [x.pageId, groupName.get(x.groupId) ?? null]));
+      const pages = new Map<string, { id: string; name: string; group: string | null; tokens: string[] }>();
+      for (const [key, snap] of Object.entries(snaps)) {
+        const tokenId = Number(key.replace(/^t:/, ""));
+        if (!tokenName.has(tokenId)) continue; // a deleted token
+        for (const p of (Array.isArray(snap.data) ? snap.data : []) as Array<{ id: string; name: string }>) {
+          const cur = pages.get(p.id) ?? { id: p.id, name: p.name, group: groupOf.get(p.id) ?? null, tokens: [] };
+          cur.tokens.push(tokenName.get(tokenId)!);
+          pages.set(p.id, cur);
+        }
+      }
+      const term = typeof a.search === "string" ? a.search.trim().toLowerCase() : "";
+      const wantGroup = typeof a.group === "string" ? a.group.trim().toLowerCase() : "";
+      const list = [...pages.values()].filter((p) => (!term || p.name.toLowerCase().includes(term)) && (!wantGroup || (p.group ?? "").toLowerCase() === wantGroup));
+      return { total: list.length, pages: list.sort((x, y) => x.name.localeCompare(y.name, "vi")) };
+    },
+  },
+  {
+    name: "publish_to_pages", title: "Đăng bài lên Facebook Page",
+    description: "Đăng (hoặc hẹn giờ) một bài lên nhiều Facebook Page: nội dung, link, ảnh (link công khai, tối đa 10) hoặc 1 video (link công khai). Mỗi Trang đăng 1 lần bằng token quản lý nó. Bài công khai — xác nhận với người dùng trước.",
+    inputSchema: obj({
+      page_ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 10, description: "id Trang (list_facebook_pages); tối đa 10 mỗi lần (ít hơn khi nhiều ảnh)" },
+      message: { type: "string" }, link: { type: "string" },
+      image_urls: { type: "array", items: { type: "string" }, maxItems: 10 }, video_url: { type: "string" },
+      scheduled_at: { type: "string", description: "Giờ hẹn ISO 8601 (vd 2026-12-20T20:00:00+07:00), 10 phút – 30 ngày tới. Bỏ trống = đăng ngay." },
+    }, ["page_ids"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    run: async (owner, a) => {
+      let post;
+      try {
+        post = checkPost({ message: a.message, link: a.link, imageUrls: a.image_urls, videoUrl: a.video_url,
+          scheduledAt: typeof a.scheduled_at === "string" && a.scheduled_at ? Math.floor(Date.parse(a.scheduled_at) / 1000) : null });
+      } catch (e) { return bad(e instanceof Error ? e.message : "Bài đăng không hợp lệ"); }
+      const pageIds = (Array.isArray(a.page_ids) ? a.page_ids : []).map(String).filter((x) => /^\d+$/.test(x));
+      const maxPages = Math.max(1, Math.min(10, Math.floor(40 / callsPerPage(post))));
+      if (!pageIds.length) bad("page_ids: cần id Trang (list_facebook_pages)");
+      if (pageIds.length > maxPages) bad(`Tối đa ${maxPages} Trang mỗi lần với bài này — gọi nhiều lần`);
+      // Which saved tokens manage each page: from the page lists the website last read.
+      const snaps = await loadSnapshots(owner, "pages");
+      const managing = new Map<string, number[]>();
+      for (const [key, snap] of Object.entries(snaps)) {
+        const tokenId = Number(key.replace(/^t:/, ""));
+        for (const p of (Array.isArray(snap.data) ? snap.data : []) as Array<{ id: string }>) managing.set(p.id, [...(managing.get(p.id) ?? []), tokenId]);
+      }
+      const candidates = await loadCandidates(owner, [...new Set(pageIds.flatMap((id) => managing.get(id) ?? []))]);
+      const byId = new Map(candidates.map((c) => [c.tokenId, c]));
+      const results: Record<string, unknown> = {};
+      for (const pageId of pageIds) {
+        const mine = (managing.get(pageId) ?? []).map((t) => byId.get(t)).filter((c): c is NonNullable<typeof c> => !!c);
+        results[pageId] = mine.length ? await publishToPage(pageId, mine, post) : { ok: false, error: "Không có token nào của bạn quản lý Trang này (mở Insight để đọc lại danh sách Trang)" };
+      }
+      return { scheduledAt: post.scheduledAt ? new Date(post.scheduledAt * 1000).toISOString() : null, results };
+    },
   },
   {
     name: "cancel_job", title: "Hủy lệnh đang chờ",

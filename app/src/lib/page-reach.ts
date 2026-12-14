@@ -197,7 +197,8 @@ function permissionError(message: string): Error {
   return err;
 }
 
-async function pageTokenFor(c: ReachCandidate, pageId: string): Promise<string> {
+/** The Page access token for this page through this saved token (cached; a page token must be that page's). */
+export async function pageTokenFor(c: ReachCandidate, pageId: string): Promise<string> {
   if (c.kind === "page") {
     if (c.fbId === pageId) return c.token;
     throw permissionError("Page token này thuộc Trang khác");

@@ -5,6 +5,7 @@ import { encodeBodyHeader } from "@/lib/req-body";
 import { LineChart, Sparkline, ddmm, type DayPoint } from "./charts";
 import { ContentTab } from "./content-tab";
 import { AutoCommentTab } from "./autocomment-tab";
+import { PublishTab } from "./publish-tab";
 import { confirmDialog, notify, promptDialog } from "@/app/_components/notify";
 import { Copy, Plus, RefreshCw, Settings, X } from "lucide-react";
 import { SkeletonCard } from "@/app/_components/skeleton";
@@ -228,7 +229,7 @@ export default function InsightPage() {
   const [loadingAll, setLoadingAll] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "reach", dir: "desc" });
   const [checked, setChecked] = useState<Set<string>>(new Set());
-  const [tab, setTab] = useState<"reach" | "content" | "comment" | "tokens">("reach");
+  const [tab, setTab] = useState<"reach" | "content" | "publish" | "comment" | "tokens">("reach");
   const [showGroups, setShowGroups] = useState(false);
   const [pickerGroupId, setPickerGroupId] = useState<number | null>(null);
   const runRef = useRef(0);
@@ -790,6 +791,9 @@ export default function InsightPage() {
             <button role="tab" aria-selected={tab === "content"} className={`btn-seg${tab === "content" ? " active" : ""}`} onClick={() => setTab("content")}>
               Nội dung
             </button>
+            <button role="tab" aria-selected={tab === "publish"} className={`btn-seg${tab === "publish" ? " active" : ""}`} onClick={() => setTab("publish")}>
+              Đăng bài
+            </button>
             <button role="tab" aria-selected={tab === "comment"} className={`btn-seg${tab === "comment" ? " active" : ""}`} onClick={() => setTab("comment")}>
               Comment tự động
             </button>
@@ -855,6 +859,12 @@ export default function InsightPage() {
           <SkeletonCard />
         ) : (
           <ContentTab pages={pages} groups={groups} assignments={assignments} username={username} />
+        )
+      ) : tab === "publish" ? (
+        tokens === null || !booted || (pagesProgress && pages.length === 0) ? (
+          <SkeletonCard />
+        ) : (
+          <PublishTab pages={pages} groups={groups} assignments={assignments} tokens={tokens} />
         )
       ) : tab === "comment" ? (
         tokens === null || !booted || (pagesProgress && pages.length === 0) ? (
