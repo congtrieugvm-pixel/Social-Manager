@@ -2,19 +2,20 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { AtSign, ChevronDown, Clapperboard, Download, EyeOff, Globe, Loader2, Monitor, Pencil, Play, Send, ShieldCheck, Shuffle, Square } from "lucide-react";
+import { AtSign, BadgeDollarSign, ChevronDown, Clapperboard, Download, EyeOff, Globe, Loader2, Monitor, Pencil, Play, Send, ShieldCheck, Shuffle, Square } from "lucide-react";
 import { postJson, safeJson } from "@/lib/req-body";
 import { confirmDialog, notify } from "./notify";
 import { PostDialog } from "./post-dialog";
 import { parsePostProgress, postProgressText } from "@/lib/post-progress";
 import { AGENT_RELEASE, agentOutdated } from "@/lib/agent-release";
+import { REWARDS_LABEL, rewardsBadgeText, type RewardsDetail, type RewardsStatus } from "@/lib/rewards";
 
 // Browser actions for the TikTok accounts table: open the account's Camoufox
 // window on a connected Windows machine, close it, or "Ẩn bài" (switch every
 // public post to Only me). Setup — proxies, machines, history — stays on /browser.
 
-type Kind = "open" | "close" | "hide" | "feed" | "post" | "rename";
-interface Device { id: string; name: string; version: string; lastSeenAt: number }
+type Kind = "open" | "close" | "hide" | "feed" | "post" | "rename" | "rewards";
+interface Device { id: string; name: string; version: string; lastSeenAt: number; maxWindows?: number }
 /** loggedInAt: when this profile last signed in to TikTok (null = no saved login). */
 interface Profile { accountId: number; deviceId: string; status: string; updatedAt: number; loggedInAt?: number | null }
 interface Job { id: string; kind: string; accountId: number | null; state: string; error: string | null; result: string | null; step?: string | null; createdAt: number }
@@ -24,7 +25,7 @@ const LOGIN_STEP_TEXT: Record<string, string> = {
   code_wait: "Chờ mã email", code_resend: "Gửi lại mã email", code_typed: "Đã nhập mã", code_none: "Không nhận được mã email",
   terms: "Đồng ý điều khoản", rejected: "TikTok từ chối", retry_wait: "Thử lại sau",
   signup: "Mở form đăng ký", birthday: "Chọn ngày sinh", fill: "Điền email + mật khẩu", send_code: "Bấm Gửi mã",
-  next: "Bấm Next", username: "Bỏ qua đặt username", signed_in: "Đã đăng nhập", rename: "Đổi username",
+  next: "Bấm Next", username: "Bỏ qua đặt username", signed_in: "Đã đăng nhập", rename: "Đổi username", rewards: "Creator Rewards",
 };
 function loginStepText(job: Job | undefined, now: number): string | null {
   if (!job?.step) return null;
@@ -41,7 +42,7 @@ interface HideResult { changed: number; skipped: number; message: string; status
 
 const ACTIVE = ["queued", "claimed", "running"];
 /** Tasks that can close their account's window when they end ("Đóng khi xong"). */
-const WORK_KINDS: Kind[] = ["post", "hide", "feed", "rename"];
+const WORK_KINDS: Kind[] = ["post", "hide", "feed", "rename", "rewards"];
 const CLOSE_KEY = "sm_browser_close_when_done";
 const OPEN_STATUSES = ["starting", "open", "needs_verification", "unverified", "logged_in", "wrong_account"];
 const STATUS_LABEL: Record<string, string> = {
@@ -50,6 +51,8 @@ const STATUS_LABEL: Record<string, string> = {
 };
 const ERROR_TEXT: Record<string, string> = {
   HIDE_MANUAL: "Chưa vào được TikTok Studio đúng tài khoản — kiểm tra cửa sổ rồi chạy lại",
+  REWARDS_MANUAL: "Chưa đăng nhập được nên chưa xem được Creator Rewards — mở trình duyệt kiểm tra rồi chạy lại",
+  REWARDS_FAILED: "TikTok Studio không trả về trạng thái Creator Rewards — chạy lại sau",
   HIDE_FAILED: "Chưa ẩn hết bài — chạy lại, bài đã riêng tư sẽ được bỏ qua",
   CLOSED: "Cửa sổ bị đóng trước khi xong", INTERRUPTED: "Đã dừng giữa chừng", CONFIG_CHANGED: "Cấu hình đổi — gửi lại lệnh",
   PROFILE_BUSY: "Hồ sơ đang bận hoặc còn khóa", RENAME_TAKEN: "Username đã có người dùng (đã thử thêm số)", RENAME_LIMIT: "TikTok chỉ cho đổi username 30 ngày một lần", RENAME_FAILED: "Không đổi được username", WRONG_PASSWORD: "Sai mật khẩu (TikTok báo cho cả username lẫn email) — đã đóng cửa sổ. Sửa mật khẩu đã lưu rồi thử lại.", PROXY_FAILED: "Proxy lỗi trên máy Windows", BROWSER_FAILED: "Không mở được trình duyệt",
@@ -59,7 +62,7 @@ const ERROR_TEXT: Record<string, string> = {
   FOLDER_EMPTY: "Thư mục đã hết video chưa đăng", FOLDER_INVALID: "Không tìm thấy thư mục trên máy Windows",
   UPLOAD_FAILED: "TikTok tải video lên không được (đã tự thử lại) hoặc quá chậm — thường do mạng/proxy; video được trả lại hàng chờ để đăng lần sau",
 };
-const KIND_TEXT: Record<Kind, string> = { open: "mở trình duyệt", close: "đóng trình duyệt", hide: "ẩn bài", feed: "lướt feed", post: "đăng bài", rename: "đổi username" };
+const KIND_TEXT: Record<Kind, string> = { open: "mở trình duyệt", close: "đóng trình duyệt", hide: "ẩn bài", feed: "lướt feed", post: "đăng bài", rename: "đổi username", rewards: "kiểm tra Creator Rewards" };
 interface PostResult { posted: number; total: number; error?: string; step?: string }
 function parsePost(job?: Job): PostResult | null {
   if (!job?.result) return null;
@@ -156,6 +159,10 @@ export function useTikTokBrowser(usernames: (id: number) => string | undefined) 
       const open = latest.get(`${id}:open`);
       const feed = latest.get(`${id}:feed`);
       const rename = latest.get(`${id}:rename`);
+      const rewards = latest.get(`${id}:rewards`);
+      const rewardsActive = !!rewards && ACTIVE.includes(rewards.state);
+      const rewardsFailed = !!rewards && rewards.state === "error" && rewards.createdAt > state.now - 6 * 3600;
+      const rewardsError = (rewards?.error && ERROR_TEXT[rewards.error]) || undefined;
       const renameActive = !!rename && ACTIVE.includes(rename.state);
       const feedActive = !!feed && ACTIVE.includes(feed.state);
       // The post running now (with its live progress) wins over newer ones queued behind it.
@@ -177,6 +184,10 @@ export function useTikTokBrowser(usernames: (id: number) => string | undefined) 
         view = { tone: "warn", busy: true, hasWindow, hiding: false, pendingJobIds,
           label: rename!.state === "running" ? `Đang đổi username${stepText ? ` · ${stepText}` : ""}` : "Chờ máy đổi username",
           detail: "TikTok chỉ cho đổi username 30 ngày một lần" };
+      } else if (rewardsActive && rewards!.state === "running") {
+        // The step already starts with "Creator Rewards ·" once the page is being read.
+        view = { tone: "warn", busy: true, hasWindow, hiding: false, pendingJobIds,
+          label: stepText ? `Đang kiểm tra · ${stepText}` : "Đang kiểm tra Creator Rewards", detail: "Chỉ đọc trang Kiếm tiền trong TikTok Studio, không bấm gì" };
       } else if (feedActive) {
         view = { tone: "warn", busy: true, hasWindow, hiding: false, feeding: true, pendingJobIds,
           label: feed!.state === "running" ? (fr ? `Đang lướt feed · ${fr.watched} xem, ${fr.liked} tim` : "Đang lướt feed") : "Chờ máy lướt feed",
@@ -194,11 +205,15 @@ export function useTikTokBrowser(usernames: (id: number) => string | undefined) 
           detail: post!.state === "running" ? "Đăng trong cửa sổ của tài khoản; cửa sổ giữ mở sau khi đăng xong" : "Máy rảnh có thể mất 15 giây để nhận lệnh" };
       } else if (open && ["queued", "claimed"].includes(open.state)) {
         view = { tone: "warn", busy: true, hasWindow, hiding: false, pendingJobIds, label: "Chờ máy mở trình duyệt" };
+      } else if (rewardsActive) {
+        view = { tone: "warn", busy: true, hasWindow, hiding: false, pendingJobIds, label: "Chờ máy kiểm tra Creator Rewards", detail: "Máy làm lần lượt theo số cửa sổ tối đa" };
       } else if (hasWindow) {
         view = { tone: profile!.status === "logged_in" ? "good" : profile!.status === "starting" ? "warn" : "danger", busy: profile!.status === "starting",
           hasWindow, hiding: false, pendingJobIds,
-          label: (STATUS_LABEL[profile!.status] ?? profile!.status) + (stepText && profile!.status !== "logged_in" ? ` · ${stepText}` : ""),
-          detail: profile!.status === "needs_verification" ? "Hoàn tất CAPTCHA/OTP trong cửa sổ trình duyệt" : stepText ?? undefined };
+          label: (STATUS_LABEL[profile!.status] ?? profile!.status) + (stepText && profile!.status !== "logged_in" ? ` · ${stepText}` : "") + (rewardsFailed ? " · lỗi Creator Rewards" : ""),
+          detail: rewardsFailed ? rewardsError : profile!.status === "needs_verification" ? "Hoàn tất CAPTCHA/OTP trong cửa sổ trình duyệt" : stepText ?? undefined };
+      } else if (rewardsFailed) {
+        view = { tone: "danger", busy: false, hasWindow, hiding: false, pendingJobIds, label: "Kiểm tra Creator Rewards lỗi", detail: rewardsError };
       } else if (hide && r) {
         view = hide.state === "done"
           ? { tone: "good", busy: false, hasWindow, hiding: false, pendingJobIds, label: `Đã ẩn bài · ${r.changed} bài`, detail: `${r.skipped} bài vốn đã riêng tư` }
@@ -295,7 +310,10 @@ export function useTikTokBrowser(usernames: (id: number) => string | undefined) 
   /** Each account's browser profile (if it ever had one), for the icon next to the username. */
   const profiles = useMemo(() => new Map((state?.profiles ?? []).map((p) => [p.accountId, p])), [state]);
 
-  return { state, online, device, deviceId, setDeviceId, views, profiles, run, sending, closeWhenDone, setCloseWhenDone, usernames };
+  /** Changes whenever a Creator Rewards check finishes: the table then reloads the saved states. */
+  const rewardsDone = useMemo(() => (state?.jobs ?? []).filter((j) => j.kind === "rewards" && j.state === "done").map((j) => j.id).sort().join(","), [state]);
+
+  return { rewardsDone, state, online, device, deviceId, setDeviceId, views, profiles, run, sending, closeWhenDone, setCloseWhenDone, usernames };
 }
 export type TikTokBrowser = ReturnType<typeof useTikTokBrowser>;
 
@@ -372,15 +390,15 @@ export function BrowserBulkActions({ browser, ids }: { browser: TikTokBrowser; i
 }
 
 const USERNAME_RULE = /^[A-Za-z0-9._]{2,24}$/;
-type Feature = "rename" | "hide" | "post" | "feed";
+type Feature = "rename" | "rewards" | "hide" | "post" | "feed";
 /** "Mở trình duyệt ▾": open the selected accounts' browsers and, when ticked, run features in those
  *  windows — each feature's settings sit right under its tick. Queued in this order, one task per
- *  account at a time in the same window: open → đổi username → ẩn bài → đăng bài → lướt feed. */
+ *  account at a time in the same window: open → đổi username → kiểm tra Creator Rewards → ẩn bài → đăng bài → lướt feed. */
 function BrowserRunMenu({ browser, ids, reason }: { browser: TikTokBrowser; ids: number[]; reason: string }) {
   const { device, run, sending, closeWhenDone, setCloseWhenDone, usernames } = browser;
   const [open, setOpen] = useState(false);
   const [running, setRunning] = useState(false);
-  const [pick, setPick] = useState<Record<Feature, boolean>>({ rename: false, hide: false, post: false, feed: false });
+  const [pick, setPick] = useState<Record<Feature, boolean>>({ rename: false, rewards: false, hide: false, post: false, feed: false });
   const [scenarios, setScenarios] = useState<Array<{ id: number; name: string; perAccount: number }> | null>(null);
   const [scenarioId, setScenarioId] = useState<number | null>(null);
   const [editingScenario, setEditingScenario] = useState(false);
@@ -419,6 +437,7 @@ function BrowserRunMenu({ browser, ids, reason }: { browser: TikTokBrowser; ids:
   async function go() {
     if (!device || problem) { if (problem) notify.warn(problem); return; }
     if (pick.rename && !versionAtLeast(device.version, [1, 0, 34])) { notify.warn("Cập nhật chương trình Windows lên 1.0.34 để đổi username."); return; }
+    if (pick.rewards && !versionAtLeast(device.version, [1, 0, 35])) { notify.warn("Cập nhật chương trình Windows lên 1.0.35 để kiểm tra Creator Rewards."); return; }
     const renameTo: Record<number, string> = {};
     for (const p of planned) renameTo[p.id] = p.to.replace(/#/g, () => String(Math.floor(Math.random() * 10)));
     setRunning(true);
@@ -429,14 +448,18 @@ function BrowserRunMenu({ browser, ids, reason }: { browser: TikTokBrowser; ids:
         if (r?.sent) done.push(`${label} (${r.sent})`);
         if (r?.failed.length) errors.push(...r.failed.map((f) => `${label}: ${f}`));
       };
-      await step("Mở trình duyệt", "open", { order: 0 });
+      // Only the Creator Rewards check, closing each window after: the check opens and closes its own
+      // windows, so any number of accounts goes through the machine's window limit by itself.
+      const checkOnly = pick.rewards && closeWhenDone && !pick.rename && !pick.hide && !pick.post && !pick.feed;
+      if (!checkOnly) await step("Mở trình duyệt", "open", { order: 0 });
       if (pick.rename) await step("Đổi username", "rename", { order: 1, renameTo });
-      if (pick.hide) await step("Ẩn bài", "hide", { order: 2 });
+      if (pick.rewards) await step("Kiểm tra Creator Rewards", "rewards", { order: 2 });
+      if (pick.hide) await step("Ẩn bài", "hide", { order: 3 });
       if (pick.post) {
         const midnight = new Date(); midnight.setHours(0, 0, 0, 0); // times are this browser's local day
-        await step("Đăng bài", "post", { order: 3, scenarioId, dayEpoch: Math.floor(midnight.getTime() / 1000) });
+        await step("Đăng bài", "post", { order: 4, scenarioId, dayEpoch: Math.floor(midnight.getTime() / 1000) });
       }
-      if (pick.feed) await step("Lướt feed", "feed", { order: 4, durationMs: feedMin * 60000, likeRate: likePct / 100 });
+      if (pick.feed) await step("Lướt feed", "feed", { order: 5, durationMs: feedMin * 60000, likeRate: likePct / 100 });
     } finally { setRunning(false); }
     if (done.length) notify.success(`Đã gửi cho ${ids.length} tài khoản: ${done.join(" → ")}${closeWhenDone ? " · đóng cửa sổ khi xong" : ""}. Máy chạy lần lượt trong cùng cửa sổ.`);
     if (errors.length) notify.error(errors.slice(0, 3).join(" · ") + (errors.length > 3 ? ` · và ${errors.length - 3} lỗi khác` : ""));
@@ -462,6 +485,11 @@ function BrowserRunMenu({ browser, ids, reason }: { browser: TikTokBrowser; ids:
             <label className="tb-run-field">Hoặc tiền tố (tự thêm 4 số cho tài khoản chưa có tên)
               <input className="input" value={prefix} maxLength={20} onChange={(e) => setPrefix(e.target.value.replace(/[^A-Za-z0-9._]/g, ""))} placeholder="vd: shop.hana" /></label>
             <ul className="tb-run-preview">{planned.slice(0, 4).map((p) => <li key={p.id}>@{p.from} → {p.to ? `@${p.to}` : <em>chưa có tên</em>}</li>)}{planned.length > 4 && <li>… và {planned.length - 4} tài khoản nữa</li>}</ul>
+          </div>}
+
+          <label className={`tb-run-row${pick.rewards ? " on" : ""}`}><input type="checkbox" checked={pick.rewards} onChange={() => toggle("rewards")} /><BadgeDollarSign size={14} aria-hidden="true" /><span>Kiểm tra Creator Rewards<small>Xem trạng thái kiếm tiền trong TikTok Studio — chỉ đọc, không bấm Join</small></span></label>
+          {pick.rewards && !closeWhenDone && ids.length > (device?.maxWindows ?? 3) && <div className="tb-run-params">
+            <small>Máy chỉ mở tối đa {device?.maxWindows ?? 3} cửa sổ cùng lúc. Tick “Đóng cửa sổ khi xong” để kiểm tra lần lượt hết {ids.length} tài khoản.</small>
           </div>}
 
           <label className={`tb-run-row${pick.hide ? " on" : ""}`}><input type="checkbox" checked={pick.hide} onChange={() => toggle("hide")} /><EyeOff size={14} aria-hidden="true" /><span>Ẩn bài<small>Chuyển TOÀN BỘ bài công khai sang Chỉ mình tôi</small></span></label>
@@ -527,6 +555,27 @@ export function BrowserBadge({ profile }: { profile?: Profile }) {
   );
 }
 
+const REWARDS_TONE: Record<RewardsStatus, string> = { joined: "good", eligible: "warn", ineligible: "", unavailable: "", restricted: "danger" };
+/** Creator Rewards as last read from TikTok Studio; nothing when never checked. */
+export function RewardsBadge({ status, detail, checkedAt }: { status: RewardsStatus | null; detail: RewardsDetail | null; checkedAt: number | null }) {
+  if (!status || !(status in REWARDS_LABEL)) return null;
+  const d = detail ?? {};
+  const when = checkedAt ? new Date(checkedAt * 1000).toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" }) : "";
+  const title = [
+    `Creator Rewards: ${REWARDS_LABEL[status]}`,
+    d.total ? `Đạt ${d.met ?? 0}/${d.total} điều kiện` : "",
+    d.button ? `Nút trên TikTok: “${d.button}”` : "",
+    d.income30 ? `Thu nhập 30 ngày (mọi chương trình): ${d.income30}` : "",
+    d.income7 ? `Thu nhập 7 ngày: ${d.income7}` : "",
+    when ? `Kiểm tra lúc ${when}` : "",
+  ].filter(Boolean).join("\n");
+  return (
+    <span className={`tb-status ${REWARDS_TONE[status]}`} title={title} aria-label={title}>
+      <BadgeDollarSign size={12} aria-hidden="true" />{rewardsBadgeText(status, d)}
+    </span>
+  );
+}
+
 /** Compact status under the username; renders nothing when the account never used the browser. */
 export function BrowserRowStatus({ view }: { view?: AccountBrowserView }) {
   if (!view) return null;
@@ -554,6 +603,7 @@ export function BrowserMenuItems({ browser, id, onDone }: { browser: TikTokBrows
     <div className="tb-menu" role="group" aria-label="Trình duyệt TikTok">
       <div className="tb-menu-head">Trình duyệt TikTok{device ? ` · ${device.name}` : ""}</div>
       {item("open", view?.hasWindow ? "Trình duyệt đang mở" : "Mở trình duyệt", <Play size={14} aria-hidden="true" />, !!view?.hasWindow)}
+      {item("rewards", "Kiểm tra Creator Rewards", <BadgeDollarSign size={14} aria-hidden="true" />)}
       {item("hide", view?.hiding ? "Đang ẩn bài…" : "Ẩn bài (Chỉ mình tôi)", <EyeOff size={14} aria-hidden="true" />, !!view?.hiding)}
       <button type="button" role="menuitem" className="menu-item tb-menu-item" disabled={disabled || !!view?.feeding} title={hint}
         onClick={() => { onDone(); void run("feed", [id], { durationMs: 5 * 60000 }); }}>

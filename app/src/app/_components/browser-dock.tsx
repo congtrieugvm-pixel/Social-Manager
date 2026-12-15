@@ -18,7 +18,7 @@ interface State { now: number; devices: Device[]; profiles: Profile[]; jobs: Job
 
 const OPEN = ["starting", "open", "needs_verification", "unverified", "logged_in", "wrong_account"];
 const STATUS: Record<string, string> = { starting: "Đang mở", open: "Đã mở", needs_verification: "Cần xác minh", unverified: "Chưa xác minh", logged_in: "Đã đăng nhập", wrong_account: "Nhầm tài khoản" };
-const KIND: Record<string, string> = { open: "Mở trình duyệt", hide: "Ẩn bài", close: "Đóng" };
+const KIND: Record<string, string> = { open: "Mở trình duyệt", hide: "Ẩn bài", close: "Đóng", feed: "Lướt feed", post: "Đăng bài", rename: "Đổi username", rewards: "Kiểm tra Creator Rewards" };
 const PANEL_KEY = "browser-dock-open";
 
 function elapsed(from: number, now: number) {

@@ -3,6 +3,7 @@
 // Every tool goes through the same service functions as the website buttons (owner-scoped, same
 // limits and checks), so Claude can do exactly what the user can do on the web — no more.
 
+import { parseRewardsDetail, REWARDS_STATUSES } from "./rewards";
 import { and, asc, desc, eq, inArray, like, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { accounts, groups, statuses, browserProfiles as profiles, browserProxies as proxies, browserJobs as jobs } from "@/lib/db/schema";
@@ -21,7 +22,7 @@ const SERVER_INFO = { name: "social-manager", title: "Social Manager", version: 
 const INSTRUCTIONS = [
   "Social Manager quản lý tài khoản TikTok, Facebook, Facebook Page (Insight), kênh YouTube (Bookmark Key) và điều khiển trình duyệt trên máy Windows của người dùng.",
   "Mọi thao tác chạy trên máy Windows đã kết nối (xem list_machines); lệnh được xếp hàng, máy nhận trong ~3–15 giây.",
-  "Quy trình thường dùng: list_accounts (lấy account_id) → open_browser / post_videos / hide_posts / browse_feed / rename_accounts → get_browser_status để theo dõi từng bước.",
+  "Quy trình thường dùng: list_accounts (lấy account_id) → open_browser / post_videos / hide_posts / browse_feed / rename_accounts / check_creator_rewards → get_browser_status để theo dõi từng bước.",
   "Ẩn bài và đổi username thay đổi tài khoản thật (đổi username bị khóa 30 ngày): hỏi lại người dùng trước khi gọi.",
   "Facebook Page: list_facebook_pages (Trang + token quản lý) → publish_to_pages. Bài đăng công khai ngay — đọc lại nội dung và danh sách Trang với người dùng trước khi đăng.",
   "Ảnh để đăng: ảnh người dùng dán vào chat không tự tới máy chủ được. Xem list_uploaded_images trước; chưa có thì create_image_upload_link, gửi upload_page cho người dùng, chờ họ báo đã tải xong, rồi list_uploaded_images → publish_to_pages với image_ids (đúng thứ tự người dùng muốn).",
@@ -85,15 +86,21 @@ const parse = (s: string | null | undefined) => { try { return s ? JSON.parse(s)
 export const TOOLS: Tool[] = [
   {
     name: "list_accounts", title: "Danh sách tài khoản TikTok",
-    description: "Liệt kê tài khoản TikTok của người dùng: id, username, nhóm, trạng thái, follower/video, trình duyệt (đã lưu đăng nhập / đang mở). Lọc theo tên hoặc nhóm.",
-    inputSchema: obj({ search: { type: "string", description: "Một phần username" }, group_id: { type: "integer", description: "Chỉ nhóm này (từ list_groups); 0 = không nhóm" }, limit: { type: "integer", minimum: 1, maximum: 200, default: 50 }, offset: { type: "integer", minimum: 0, default: 0 } }),
+    description: "Liệt kê tài khoản TikTok của người dùng: id, username, nhóm, trạng thái, follower/video, trình duyệt (đã lưu đăng nhập / đang mở), Creator Rewards lần kiểm tra gần nhất. Lọc theo tên, nhóm hoặc trạng thái Creator Rewards.",
+    inputSchema: obj({ search: { type: "string", description: "Một phần username" }, group_id: { type: "integer", description: "Chỉ nhóm này (từ list_groups); 0 = không nhóm" }, creator_rewards: { type: "string", enum: [...REWARDS_STATUSES, "unchecked"], description: "joined = đang tham gia, eligible = có nút Join, ineligible = chưa đủ điều kiện, unavailable = không có chương trình, restricted = bị hạn chế, unchecked = chưa kiểm tra" }, limit: { type: "integer", minimum: 1, maximum: 200, default: 50 }, offset: { type: "integer", minimum: 0, default: 0 } }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async (owner, a) => {
       const limit = a.limit == null ? 50 : intArg(a.limit, "limit", 1, 200), offset = a.offset == null ? 0 : intArg(a.offset, "offset", 0);
       const where = [eq(accounts.ownerUserId, owner)];
       if (typeof a.search === "string" && a.search.trim()) where.push(like(accounts.username, `%${a.search.trim().slice(0, 80)}%`));
       if (a.group_id != null) where.push(Number(a.group_id) === 0 ? sql`${accounts.groupId} IS NULL` : eq(accounts.groupId, intArg(a.group_id, "group_id")));
+      if (a.creator_rewards != null) {
+        if (a.creator_rewards === "unchecked") where.push(sql`${accounts.rewardsStatus} IS NULL`);
+        else if ((REWARDS_STATUSES as readonly unknown[]).includes(a.creator_rewards)) where.push(eq(accounts.rewardsStatus, String(a.creator_rewards)));
+        else bad("creator_rewards không hợp lệ");
+      }
       const rows = await db.select({
+        rewardsStatus: accounts.rewardsStatus, rewardsDetail: accounts.rewardsDetail, rewardsCheckedAt: accounts.rewardsCheckedAt,
         id: accounts.id, username: accounts.username, group: groups.name, status: statuses.name,
         followers: accounts.followerCount, videos: accounts.videoCount, browser: profiles.status, savedLoginAt: profiles.loggedInAt,
       }).from(accounts)
@@ -101,7 +108,7 @@ export const TOOLS: Tool[] = [
         .leftJoin(profiles, eq(profiles.accountId, accounts.id))
         .where(and(...where)).orderBy(asc(accounts.username)).limit(limit).offset(offset);
       const [{ total }] = await db.select({ total: sql<number>`count(*)` }).from(accounts).where(and(...where));
-      return { total: Number(total), offset, accounts: rows.map((r) => ({ ...r, browser: r.browser ?? "chưa có trình duyệt", savedLogin: !!r.savedLoginAt, savedLoginAt: undefined })) };
+      return { total: Number(total), offset, accounts: rows.map(({ rewardsStatus, rewardsDetail, rewardsCheckedAt, ...r }) => ({ ...r, creatorRewards: rewardsStatus ? { status: rewardsStatus, ...parseRewardsDetail(rewardsDetail), checkedAt: new Date((rewardsCheckedAt ?? 0) * 1000).toISOString() } : null, browser: r.browser ?? "chưa có trình duyệt", savedLogin: !!r.savedLoginAt, savedLoginAt: undefined })) };
     },
   },
   {
@@ -223,6 +230,13 @@ export const TOOLS: Tool[] = [
       deviceId: await pickDevice(owner, a.device_id), order: 5, closeWhenDone: a.close_when_done === true,
       durationMs: (a.minutes == null ? 5 : intArg(a.minutes, "minutes", 1, 60)) * 60000, likeRate: (a.like_percent == null ? 15 : intArg(a.like_percent, "like_percent", 0, 60)) / 100,
     }),
+  },
+  {
+    name: "check_creator_rewards", title: "Kiểm tra Creator Rewards",
+    description: "Đăng nhập từng tài khoản trên máy Windows, mở TikTok Studio › Kiếm tiền và đọc trạng thái Creator Rewards: đang tham gia, có nút Join, chưa đủ điều kiện (đạt mấy/mấy điều kiện), không có chương trình, bị hạn chế. Chỉ đọc, không bấm Join. Kết quả lưu vào tài khoản — xem lại bằng list_accounts (creatorRewards) khi get_browser_status báo xong.",
+    inputSchema: obj({ account_ids: ACCOUNT_IDS, close_when_done: CLOSE_WHEN_DONE, device_id: DEVICE_ID }, ["account_ids"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    run: async (owner, a) => queueAll(owner, "rewards", idList(a.account_ids), { deviceId: await pickDevice(owner, a.device_id), closeWhenDone: a.close_when_done === true, order: 2 }),
   },
   {
     name: "rename_accounts", title: "Đổi username",

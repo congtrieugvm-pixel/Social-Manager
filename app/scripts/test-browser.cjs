@@ -533,6 +533,51 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     const failed = await s.queue(1, { deviceId: device.id, kind: 'rename', ids: [61], renameTo: {} });
     assert.equal(failed.results[0].ok, false, 'a missing name is refused');
   });
+  await test('Creator Rewards check: opens its own window, saves the state on the account, a failed check keeps the last one', async () => {
+    sqlite.exec("INSERT INTO accounts(id,owner_user_id,username,enc_password) VALUES (65,1,'crp.one',NULL),(66,1,'crp.two',NULL)");
+    const pair = await s.createPairing(1);
+    const enrolled = await s.enroll({ code: pair.code, name: 'crp fixture', version: '1.0.34' });
+    let device = await s.authenticateDevice(req(enrolled.token));
+    await s.sync(device, { runId: 'crp', version: '1.0.34', capacity: 0 });
+    await assert.rejects(s.queue(1, { deviceId: device.id, kind: 'rewards', ids: [65] }), e => e.status === 409 && /1\.0\.35/.test(e.message));
+    await s.sync(device, { runId: 'crp', version: '1.0.35', capacity: 0 });
+    device = await s.authenticateDevice(req(enrolled.token));
+    const acc = id => row('accounts').find(a => a.id === id);
+    const check = async () => {
+      const q = await s.queue(1, { deviceId: device.id, kind: 'rewards', ids: [65], closeWhenDone: true });
+      assert.equal(q.results[0].ok, true);
+      assert.equal((await s.queue(1, { deviceId: device.id, kind: 'rewards', ids: [65] })).results[0].ok, false, 'not twice at once');
+      const sync = await s.sync(device, { runId: 'crp', capacity: 1, slots: 3 });
+      assert.deepEqual(sync.jobs.map(j => j.kind), ['rewards']);
+      return s.claim(device, sync.jobs[0].id);
+    };
+    let job = await check();
+    assert.equal(job.reuse, false); assert.ok(job.profileId);
+    await s.sync(device, { runId: 'crp', capacity: 0, slots: 3, knownJobs: [job.id], reports: [{ jobId: job.id, profileId: job.profileId, status: 'logged_in' }] });
+    await s.sync(device, { runId: 'crp', capacity: 0, slots: 3, knownJobs: [job.id], reports: [{ jobId: job.id, done: true, rewards: { status: 'ineligible', met: 3, total: 4, button: 'Ineligible', income30: '$0.00', junk: 'x' } }] });
+    assert.equal(acc(65).rewards_status, 'ineligible'); assert.ok(acc(65).rewards_checked_at > 0);
+    assert.deepEqual(JSON.parse(acc(65).rewards_detail), { met: 3, total: 4, button: 'Ineligible', income30: '$0.00' });
+    assert.equal(row('browser_jobs').find(j => j.id === job.id).state, 'done');
+    assert.equal(row('browser_profiles').find(p => p.account_id === 65).status, 'closed', 'its own window is closed');
+    assert.equal(acc(66).rewards_status, null);
+    // Failed, or an unknown answer: the job says so, the account keeps what was last read.
+    for (const report of [{ error: 'REWARDS_MANUAL' }, { rewards: { status: 'whatever' } }]) {
+      job = await check();
+      await s.sync(device, { runId: 'crp', capacity: 0, slots: 3, knownJobs: [job.id], reports: [{ jobId: job.id, done: true, ...report }] });
+      const j = row('browser_jobs').find(x => x.id === job.id);
+      assert.equal(j.state, 'error'); assert.equal(j.error, report.error ?? 'REWARDS_FAILED');
+      assert.equal(acc(65).rewards_status, 'ineligible');
+    }
+    // Restricted wins over the list it is in; Claude sees and filters it.
+    job = await check();
+    await s.sync(device, { runId: 'crp', capacity: 0, slots: 3, knownJobs: [job.id], reports: [{ jobId: job.id, done: true, rewards: { status: 'joined', restricted: true } }] });
+    assert.equal(acc(65).rewards_status, 'restricted');
+    const m = load('src/lib/mcp-server.ts');
+    const list = async args => (await m.handleRpc(1, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_accounts', arguments: { search: 'crp.', ...args } } })).result;
+    assert.deepEqual((await list({ creator_rewards: 'restricted' })).structuredContent.accounts.map(a => [a.id, a.creatorRewards.status]), [[65, 'restricted']]);
+    assert.deepEqual((await list({ creator_rewards: 'unchecked' })).structuredContent.accounts.map(a => [a.id, a.creatorRewards]), [[66, null]]);
+    assert.equal((await list({ creator_rewards: 'nope' })).isError, true);
+  });
   await test('MCP: Claude lists accounts and runs browser features as its user only; keys gate it', async () => {
     const m = load('src/lib/mcp-server.ts');
     const call = (owner, method, params, id = 1) => m.handleRpc(owner, { jsonrpc: '2.0', id, method, ...(params ? { params } : {}) });

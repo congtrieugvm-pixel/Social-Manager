@@ -118,6 +118,11 @@ export const accounts = sqliteTable("accounts", {
   lastSyncedAt: integer("last_synced_at", { mode: "timestamp" }),
   lastSyncError: text("last_sync_error"),
 
+  // Creator Rewards, read from TikTok Studio by the Windows program (lib/rewards.ts).
+  rewardsStatus: text("rewards_status"),
+  rewardsDetail: text("rewards_detail"),
+  rewardsCheckedAt: integer("rewards_checked_at"),
+
   createdAt: integer("created_at", { mode: "timestamp" })
     .notNull()
     .default(sql`(unixepoch())`),

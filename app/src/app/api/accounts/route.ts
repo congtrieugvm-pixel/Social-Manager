@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { accounts, groups, statuses, countries, machines, employees } from "@/lib/db/schema";
 import { asc, desc, eq, isNull, sql, type SQL, type AnyColumn } from "drizzle-orm";
 import { getOwnerId } from "@/lib/scope";
+import { parseRewardsDetail, REWARDS_STATUSES } from "@/lib/rewards";
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
@@ -71,6 +72,11 @@ export async function GET(req: Request) {
     filters.push(eq(accounts.statusId, Number(statusParam)));
   }
 
+  // Creator Rewards: one state, or "unchecked" = never checked.
+  const rewardsParam = url.searchParams.get("rewards");
+  if (rewardsParam === "unchecked") filters.push(isNull(accounts.rewardsStatus) as unknown as ReturnType<typeof eq>);
+  else if (rewardsParam && (REWARDS_STATUSES as readonly string[]).includes(rewardsParam)) filters.push(eq(accounts.rewardsStatus, rewardsParam));
+
   const whereClause = filters.length === 0 ? undefined : filters.reduce((a, b) => sql`${a} AND ${b}`);
 
   const sortCol = SORT_COLUMNS[sortKey];
@@ -91,6 +97,9 @@ export async function GET(req: Request) {
       lastVideos: accounts.lastVideos,
       lastSyncedAt: accounts.lastSyncedAt,
       lastSyncError: accounts.lastSyncError,
+      rewardsStatus: accounts.rewardsStatus,
+      rewardsDetail: accounts.rewardsDetail,
+      rewardsCheckedAt: accounts.rewardsCheckedAt,
       encPassword: accounts.encPassword,
       encEmail: accounts.encEmail,
       enc2fa: accounts.enc2fa,
@@ -146,6 +155,9 @@ export async function GET(req: Request) {
     lastVideos: r.lastVideos ? JSON.parse(r.lastVideos) : null,
     lastSyncedAt: r.lastSyncedAt,
     lastSyncError: r.lastSyncError,
+    rewardsStatus: r.rewardsStatus,
+    rewardsDetail: r.rewardsStatus ? parseRewardsDetail(r.rewardsDetail) : null,
+    rewardsCheckedAt: r.rewardsCheckedAt,
     hasPassword: !!r.encPassword,
     hasEmail: !!r.encEmail,
     has2fa: !!r.enc2fa,

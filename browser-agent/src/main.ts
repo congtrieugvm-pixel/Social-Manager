@@ -18,9 +18,12 @@ import { browseFeed, type FeedProgress } from './feed.js';
 import { startManager, openManagerWindow, ensureShortcut, readArrange, ensureBoard, type Tile, type TilePost, type LastResult } from './manager.js';
 import { Glue, GLUE_SOURCE } from './glue.js';
 import { renameAccount } from './rename.js';
+import { changePassword } from './changepw.js';
+import { checkRewards, rewardsText, type RewardsResult } from './rewards.js';
+import { inEnglish } from './login.js';
 import { ensureAutostart, disableAutostart, EXIT_NO_RESTART } from './autostart.js';
 
-const VERSION = '1.0.34';
+const VERSION = '1.0.35';
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function api<T>(s: Pick<Settings, 'origin'> & Partial<Settings>, route: string, body: unknown): Promise<T> {
   const payload = JSON.stringify(body).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
@@ -125,7 +128,7 @@ async function run() {
   // The last post / hide / feed outcome in each window, for the Browser Manager tile ("Đã đăng 3/3",
   // or the error and how many got posted). Kept while the window is open.
   const lastResult = new Map<string, LastResult>();
-  const finish = (job: Job, r: Omit<LastResult, 'kind' | 'at'>) => { if (job.profileId && ['post', 'hide', 'feed', 'rename'].includes(job.kind)) lastResult.set(job.profileId, { kind: job.kind, at: Date.now(), ...r }); };
+  const finish = (job: Job, r: Omit<LastResult, 'kind' | 'at'>) => { if (job.profileId && ['post', 'hide', 'feed', 'rename', 'password', 'rewards'].includes(job.kind)) lastResult.set(job.profileId, { kind: job.kind, at: Date.now(), ...r }); };
   // Claimed jobs from the moment of the claim until execute() ends (running covers only part of it).
   const inFlight = new Map<string, Job>();
   // For the Browser Manager tiles: last window status and when each window opened.
@@ -205,7 +208,7 @@ async function run() {
     }
     running.set(job.id, { operation: task, profileId: job.profileId, kind: job.kind, startedAt: Date.now() });
     // A job starting in a window that is already open: show the board and the windows too.
-    if (['post', 'hide', 'feed', 'rename'].includes(job.kind) && job.profileId && sessions.has(job.profileId)) scheduleArrange(true);
+    if (['post', 'hide', 'feed', 'rename', 'password', 'rewards'].includes(job.kind) && job.profileId && sessions.has(job.profileId)) scheduleArrange(true);
     try {
       if (journal.includes(job.id)) { reports.set(job.id, { jobId: job.id, profileId: job.profileId, status: 'interrupted', done: true, error: 'INTERRUPTED' }); return; }
       await remember(job.id);
@@ -290,13 +293,48 @@ async function run() {
         finish(job, { ok: true, handle });
         reports.set(`${job.id}:rename`, { jobId: job.id, done: true, rename: { handle } });
       }
+      else if (job.kind === 'password') {
+        // "Đổi mật khẩu": TikTok's reset form in the account's own window (signed out first, signed
+        // back in with the new password by the form itself).
+        let session = sessions.get(job.profileId!);
+        if (!session) { if (job.reuse) throw new Error('PASSWORD_FAILED'); session = await openWindow(job, task); }
+        const active = session;
+        await task.own(() => active.close());
+        const page = await mainPage(active.context);
+        const step = (text: string) => reports.set(`${job.id}:step`, { jobId: job.id, step: { name: 'password', detail: text.slice(0, 100) } });
+        const newPassword = job.newPassword ?? '';
+        job.newPassword = null;
+        active.pauseCodeWatch?.(true);
+        try {
+          const handle = await changePassword(page, job.email ?? active.email ?? '', newPassword, active.job.username ?? '', task, { getMailCode: active.getMailCode, onStep: step });
+          finish(job, { ok: true, handle });
+          reports.set(`${job.id}:password`, { jobId: job.id, done: true, password: { handle } });
+        } finally { active.pauseCodeWatch?.(false); }
+      }
+      else if (job.kind === 'rewards') {
+        // "Kiểm tra Creator Rewards": sign in, open TikTok Studio → Monetization and read the state
+        // (read-only, nothing is clicked), then leave the window on TikTok's home page.
+        let session = sessions.get(job.profileId!);
+        if (!session) { if (job.reuse) throw new Error('REWARDS_MANUAL'); session = await openWindow(job, task); }
+        const active = session;
+        await task.own(() => active.close());
+        const step = (text: string) => reports.set(`${job.id}:step`, { jobId: job.id, step: { name: 'rewards', detail: text.slice(0, 100) } });
+        try { await waitForLogin(active, task, p => { step(p.message); }); }
+        catch (e) { throw e instanceof Error && e.message === 'HIDE_MANUAL' ? new Error('REWARDS_MANUAL') : e; }
+        const page = await mainPage(active.context);
+        let rewards: RewardsResult;
+        try { rewards = await checkRewards(page, task, step); }
+        finally { await page.goto(inEnglish('https://www.tiktok.com/'), { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {}); }
+        finish(job, { ok: true, text: rewardsText(rewards) });
+        reports.set(`${job.id}:rewards`, { jobId: job.id, done: true, rewards });
+      }
       else if (job.kind !== 'open' && job.kind !== 'register') throw new Error('UNSUPPORTED');
       else {
         await openWindow(job, task);
         if (stopped || Date.now() - lastLease > 90000 || !allowed.has(job.profileId!)) await close(job.profileId!);
       }
     } catch (e) {
-      const error = e instanceof Error && ['PROFILE_BUSY', 'INTERRUPTED', 'WRONG_PASSWORD', 'FOLDER_EMPTY', 'FOLDER_INVALID', 'POST_UNKNOWN', 'POST_MANUAL', 'POST_SCHEDULE_MANUAL', 'UPLOAD_FAILED', 'HIDE_MANUAL', 'HIDE_FAILED', 'FEED_MANUAL', 'FEED_FAILED', 'RENAME_FAILED', 'RENAME_TAKEN', 'RENAME_LIMIT'].includes(e.message) ? e.message : job.proxy ? 'PROXY_FAILED' : 'BROWSER_FAILED';
+      const error = e instanceof Error && ['PROFILE_BUSY', 'INTERRUPTED', 'WRONG_PASSWORD', 'FOLDER_EMPTY', 'FOLDER_INVALID', 'POST_UNKNOWN', 'POST_MANUAL', 'POST_SCHEDULE_MANUAL', 'UPLOAD_FAILED', 'HIDE_MANUAL', 'HIDE_FAILED', 'FEED_MANUAL', 'FEED_FAILED', 'RENAME_FAILED', 'RENAME_TAKEN', 'RENAME_LIMIT', 'PASSWORD_FAILED', 'PASSWORD_UNKNOWN', 'PASSWORD_NO_MAIL', 'REWARDS_MANUAL', 'REWARDS_FAILED'].includes(e.message) ? e.message : job.proxy ? 'PROXY_FAILED' : 'BROWSER_FAILED';
       const was = running.get(job.id)?.post;
       finish(job, { ok: false, error, ...(was ? { posted: was.posted, total: was.total } : {}) });
       // A window this job opened keeps reporting its status under job.id; give the outcome its own key.

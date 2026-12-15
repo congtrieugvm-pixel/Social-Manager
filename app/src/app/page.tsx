@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
-import {
+import { BadgeDollarSign,
   ArrowDown,
   ArrowRightLeft,
   ArrowUp,
@@ -45,7 +45,8 @@ import { SkeletonRows } from "./_components/skeleton";
 import { DensityToggle } from "./_components/density-toggle";
 import { Sheet } from "./_components/sheet";
 import { HotmailConnect } from "./_components/hotmail-connect";
-import { BrowserBadge, BrowserBulkActions, BrowserMenuItems, BrowserRowStatus, useTikTokBrowser } from "./_components/tiktok-browser";
+import { REWARDS_LABEL, type RewardsDetail, type RewardsStatus } from "@/lib/rewards";
+import { BrowserBadge, BrowserBulkActions, BrowserMenuItems, BrowserRowStatus, RewardsBadge, useTikTokBrowser } from "./_components/tiktok-browser";
 import { AccountProxy } from "./_components/account-proxy";
 
 interface Video {
@@ -69,6 +70,9 @@ interface AccountRow {
   lastVideos: Video[] | null;
   lastSyncedAt: string | null;
   lastSyncError: string | null;
+  rewardsStatus: RewardsStatus | null;
+  rewardsDetail: RewardsDetail | null;
+  rewardsCheckedAt: number | null;
   hasPassword: boolean;
   hasEmail: boolean;
   has2fa: boolean;
@@ -318,6 +322,7 @@ export default function Dashboard() {
   const [machinesList, setMachinesList] = useState<MachineRow[]>([]);
   const [employeesList, setEmployeesList] = useState<EmployeeRow[]>([]);
   const [groupFilter, setGroupFilter] = useState<GroupFilter>("all");
+  const [rewardsFilter, setRewardsFilter] = useState("");
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const rowsRef = useRef<AccountRow[]>([]);
   rowsRef.current = rows;
@@ -405,6 +410,7 @@ export default function Dashboard() {
       if (groupFilter === "none") params.set("group", "none");
       else if (groupFilter !== "all") params.set("group", String(groupFilter));
       if (searchQ) params.set("q", searchQ);
+      if (rewardsFilter) params.set("rewards", rewardsFilter);
 
       const [accRes, grpRes, stRes, coRes, maRes, emRes] = await Promise.all([
         fetch(`/api/accounts?${params.toString()}`, { cache: "no-store" }),
@@ -433,15 +439,16 @@ export default function Dashboard() {
     } finally {
       setLoading(false);
     }
-  }, [groupFilter, page, sortKey, sortDir, searchQ]);
+  }, [groupFilter, page, sortKey, sortDir, searchQ, rewardsFilter]);
 
   useEffect(() => {
     load();
-  }, [load]);
+    // Again whenever a Creator Rewards check ends: its result is saved on the account.
+  }, [load, browser.rewardsDone]);
 
   useEffect(() => {
     setPage(1);
-  }, [groupFilter, sortKey, sortDir, searchQ]);
+  }, [groupFilter, sortKey, sortDir, searchQ, rewardsFilter]);
 
   function toggleSort(key: SortKey) {
     if (sortKey === key) {
@@ -1424,6 +1431,10 @@ export default function Dashboard() {
               />
               {!search && <kbd title="Bấm / để tìm">/</kbd>}
             </label>
+            <select className="input bulk-select" value={rewardsFilter} aria-label="Lọc theo Creator Rewards" title="Lọc theo trạng thái Creator Rewards lần kiểm tra gần nhất" onChange={(e) => setRewardsFilter(e.target.value)}>
+              <option value="">Creator Rewards: tất cả</option>
+              {Object.entries(REWARDS_LABEL).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+            </select>
             <span className="tt-count">
               {total > 0 ? `${total.toLocaleString("vi-VN")} tài khoản · trang ${page}/${totalPages}` : "Chưa có tài khoản"}
             </span>
@@ -1722,6 +1733,7 @@ export default function Dashboard() {
                       </a>
                       <BrowserBadge profile={browser.profiles.get(r.id)} />
                       {idleCfg.enabled && <IdleDaysBadge videos={r.lastVideos} cfg={idleCfg} />}
+                      <RewardsBadge status={r.rewardsStatus} detail={r.rewardsDetail} checkedAt={r.rewardsCheckedAt} />
                       <BrowserRowStatus view={browser.views.get(r.id)} />
                     </div>
                   </td>
@@ -2102,6 +2114,7 @@ export default function Dashboard() {
                   </a>
                   <span className="m-tags">
                     {idleCfg.enabled && <IdleDaysBadge videos={r.lastVideos} cfg={idleCfg} />}
+                    <RewardsBadge status={r.rewardsStatus} detail={r.rewardsDetail} checkedAt={r.rewardsCheckedAt} />
                     <BrowserRowStatus view={browser.views.get(r.id)} />
                     {r.groupName && (
                       <span className="m-tag">
@@ -2188,6 +2201,9 @@ export default function Dashboard() {
           <div className="sheet-actions">
             <button className="sheet-btn" disabled={!browser.device || !!browser.sending} onClick={() => { setActionsOpen(false); void browser.run("open", Array.from(selected)); }}>
               <Play size={20} aria-hidden="true" /> Mở trình duyệt{browser.device ? ` · ${browser.device.name}` : " (chưa có máy online)"}
+            </button>
+            <button className="sheet-btn" disabled={!browser.device || !!browser.sending} onClick={() => { setActionsOpen(false); void browser.run("rewards", Array.from(selected)); }}>
+              <BadgeDollarSign size={20} aria-hidden="true" /> Kiểm tra Creator Rewards
             </button>
             <button className="sheet-btn" disabled={!browser.device || !!browser.sending} onClick={() => { setActionsOpen(false); void browser.run("hide", Array.from(selected)); }}>
               <EyeOff size={20} aria-hidden="true" /> Ẩn bài (Chỉ mình tôi)

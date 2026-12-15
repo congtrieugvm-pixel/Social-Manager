@@ -1,10 +1,11 @@
+import type { RewardsResult } from './rewards.js';
 import { Camoufox, getRandomPreset } from 'camoufox';
 import type { BrowserContext, Page } from 'playwright-core';
 import { mkdir, readFile, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isIP } from 'node:net';
 import { root, siteKey, saveJson } from './storage.js';
-import { navigateAccount, observe, onLoginProgress, registerAccount, signedInHandle, watchVerification, type LoginOutcome, type LoginStep } from './login.js';
+import { navigateAccount, observe, onLoginProgress, registerAccount, signedInHandle, watchVerification, type LoginOutcome, type LoginStep, type MailCodeResolver } from './login.js';
 import { personaFor, type Persona } from './human.js';
 import { ensureMailAccess, pollTikTokCode } from './maillogin.js';
 import { MAIL_CLIENT_ID, GRAPH_SCOPE, refreshTokens } from './mailauth.js';
@@ -14,11 +15,11 @@ export const BROWSER_BUILD = 'official/158.0.1-beta.41';
 /** Every browser window runs in English, whatever country its proxy is in. */
 export const TIKTOK_LOCALE = 'en-US';
 export interface MailLogin { email?: string; mailPassword?: string | null; recoveryEmail?: string | null; mailRefreshToken?: string | null; mailClientId?: string | null }
-export interface Job extends MailLogin { id: string; kind: string; ownerId: number; expiresAt: number; accountId?: number; profileId?: string; username?: string; password?: string | null; twofa?: string | null; autofill?: boolean; register?: boolean; rename?: string; folder?: string; caption?: string; proxy?: { server: string; username?: string; password?: string } | null; reuse?: boolean; durationMs?: number; likeRate?: number; scheduleAt?: number; scheduleAts?: Array<number | null>; deleteAfter?: boolean; shared?: boolean; auto?: boolean }
+export interface Job extends MailLogin { id: string; kind: string; ownerId: number; expiresAt: number; accountId?: number; profileId?: string; username?: string; password?: string | null; twofa?: string | null; autofill?: boolean; register?: boolean; rename?: string; newPassword?: string | null; folder?: string; caption?: string; proxy?: { server: string; username?: string; password?: string } | null; reuse?: boolean; durationMs?: number; likeRate?: number; scheduleAt?: number; scheduleAts?: Array<number | null>; deleteAfter?: boolean; shared?: boolean; auto?: boolean }
 /** A mailbox OAuth token captured during this login, to be stored on the account. */
 export interface MailCapture { refreshToken: string; clientId: string }
-export interface Report { step?: { name: string; detail?: string }; rename?: { handle: string }; jobId: string; profileId?: string; status?: string; done?: boolean; ip?: string; latency?: number; error?: string; mail?: MailCapture; twofaSecret?: string; hide?: { changed: number; skipped: number; scanned: number; message: string; status?: string; errorCode?: string }; feed?: { watched: number; liked: number; message: string; status?: string; errorCode?: string }; post?: { posted: number; total: number; error?: string; video?: number; step?: string; upload?: number }; handle?: string; login?: string }
-export interface Session { context: BrowserContext; job: Job; persona: Persona; inspect: () => Promise<string>; close: () => Promise<void>; login?: LoginOutcome; mailCapture?: MailCapture; handle?: string }
+export interface Report { step?: { name: string; detail?: string }; rename?: { handle: string }; password?: { handle: string }; rewards?: RewardsResult; jobId: string; profileId?: string; status?: string; done?: boolean; ip?: string; latency?: number; error?: string; mail?: MailCapture; twofaSecret?: string; hide?: { changed: number; skipped: number; scanned: number; message: string; status?: string; errorCode?: string }; feed?: { watched: number; liked: number; message: string; status?: string; errorCode?: string }; post?: { posted: number; total: number; error?: string; video?: number; step?: string; upload?: number }; handle?: string; login?: string }
+export interface Session { getMailCode?: MailCodeResolver; email?: string | null; pauseCodeWatch?: (paused: boolean) => void; context: BrowserContext; job: Job; persona: Persona; inspect: () => Promise<string>; close: () => Promise<void>; login?: LoginOutcome; mailCapture?: MailCapture; handle?: string }
 /** The account's one window: every job works in its first open page, so no extra windows pop up
  *  (in Camoufox/Firefox a new page is a new window). A new page only if the window has none. */
 export async function mainPage(context: BrowserContext): Promise<Page> {
@@ -107,7 +108,8 @@ export async function openSession(origin: string, job: Job, operation: Operation
     const captured: { mail?: MailCapture } = {};
     // Held (in memory only) for as long as the window is open: the 2-step code is typed whenever
     // TikTok shows its box, also later and also when the user triggered it (watchVerification).
-    const mailAccount = job.autofill && !job.twofa && job.email
+    // (2FA accounts too: TikTok's password reset always emails a code.)
+    const mailAccount = job.autofill && job.email
       ? { email: job.email, mailPassword: job.mailPassword ?? null, recoveryEmail: job.recoveryEmail ?? null, refreshToken: job.mailRefreshToken ?? null, clientId: job.mailClientId ?? null }
       : null;
     const twofaKey = job.autofill ? job.twofa ?? null : null;
@@ -123,7 +125,8 @@ export async function openSession(origin: string, job: Job, operation: Operation
           return pollTikTokCode(mailAccount.email, access.accessToken, since, stillRunning, undefined, access.via, undefined, toGraph, () => { mailViaGraph = true; });
         })
       : undefined;
-    const getMailCode = mailCode(() => operation.check());
+    // Logging in: a 2FA account types its authenticator code, never an emailed one.
+    const getMailCode = job.twofa ? undefined : mailCode(() => operation.check());
     // "Đăng ký tài khoản": a fresh profile on TikTok's sign-up form instead of a login.
     const registered = job.register ? await registerAccount(page, job.email ?? null, job.password ?? null, () => operation.check(), getMailCode) : null;
     const login: LoginOutcome = registered ?? await navigateAccount(page, hasSession, job.username!, job.password ?? null, !!job.autofill, () => operation.check(), job.twofa ?? null, getMailCode, job.email ?? null);
@@ -155,9 +158,14 @@ export async function openSession(origin: string, job: Job, operation: Operation
       if (status === 'logged_in') verified = true;
       return status === 'unverified' && verified && onStudio(current.url()) ? 'logged_in' : status;
     };
-    const stopWatch = watchVerification(activeContext, twofaKey, mailCode(() => { if (closed) throw new Error('INTERRUPTED'); }));
+    // Paused while a job drives a code form itself (password reset), so it never types there too.
+    let watchPaused = false;
+    const stopWatch = watchVerification(activeContext, twofaKey, mailCode(() => { if (closed) throw new Error('INTERRUPTED'); }), () => watchPaused);
     activeContext.on('close', stopWatch);
     return { context: activeContext, job, persona, login, mailCapture: captured.mail, handle, inspect,
+      // Reads TikTok's emailed code for as long as the window is open (password reset, verification).
+      getMailCode: mailCode(() => { if (closed) throw new Error('INTERRUPTED'); }), email: mailAccount?.email ?? null,
+      pauseCodeWatch: (paused: boolean) => { watchPaused = paused; },
       close: async () => { stopWatch(); await activeContext.close(); await unlink(lock).catch(() => {}); } };
   } catch (e) {
     job.password = null; job.twofa = null; job.mailPassword = null; job.mailRefreshToken = null;

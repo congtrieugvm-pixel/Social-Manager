@@ -4,12 +4,12 @@
 // `gh release create browser-v<version> dist/social-manager-browser-<version>-win-x64.zip …` →
 // update the values below (version, size, sha256, date) and deploy.
 export const AGENT_RELEASE = {
-  version: '1.0.34',
-  url: 'https://github.com/congtrieugvm-pixel/Social-Manager/releases/download/browser-v1.0.34/social-manager-browser-1.0.34-win-x64.zip',
-  page: 'https://github.com/congtrieugvm-pixel/Social-Manager/releases/tag/browser-v1.0.34',
-  size: 46009436,
-  sha256: 'd79095ffffff9df42117bab4a3dffc94f100da27a0c592e3d466277bcd0c2f73',
-  date: '2026-12-11',
+  version: '1.0.35',
+  url: 'https://github.com/congtrieugvm-pixel/Social-Manager/releases/download/browser-v1.0.35/social-manager-browser-1.0.35-win-x64.zip',
+  page: 'https://github.com/congtrieugvm-pixel/Social-Manager/releases/tag/browser-v1.0.35',
+  size: 46015314,
+  sha256: '9e1e06c8201d26c5e64c4021b1e3c61a0e8c563f9f7c2c8f1111c2cb37de6d6a',
+  date: '2026-12-15',
 } as const;
 
 /** True if a machine's reported version is older than the latest release. */

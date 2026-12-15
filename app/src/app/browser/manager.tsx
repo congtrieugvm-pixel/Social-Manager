@@ -34,8 +34,9 @@ const errorMessages: Record<string, string> = {
   HIDE_MANUAL: 'Chưa vào được TikTok Studio đúng tài khoản (cần đăng nhập/xác minh, hoặc trang bị tải lại). Chạy lại sau khi kiểm tra cửa sổ',
   HIDE_FAILED: 'Chưa ẩn hết bài. Xem thông báo cuối rồi chạy lại; bài đã riêng tư sẽ được bỏ qua',
   CLOSED: 'Cửa sổ bị đóng trước khi xong', INTERRUPTED: 'Đã dừng giữa chừng', CONFIG_CHANGED: 'Cấu hình đã đổi; gửi lại lệnh',
+  REWARDS_MANUAL: 'Chưa đăng nhập được nên chưa xem được Creator Rewards', REWARDS_FAILED: 'Không đọc được trạng thái Creator Rewards',
 };
-const kindLabels: Record<string, string> = { open: 'Mở browser', close: 'Đóng browser', post: 'Đăng video', preview: 'Xem trước video', check_proxy: 'Kiểm tra proxy', hide: 'Ẩn bài (Chỉ mình tôi)' };
+const kindLabels: Record<string, string> = { open: 'Mở browser', close: 'Đóng browser', post: 'Đăng video', preview: 'Xem trước video', check_proxy: 'Kiểm tra proxy', hide: 'Ẩn bài (Chỉ mình tôi)', feed: 'Lướt feed', rename: 'Đổi username', rewards: 'Kiểm tra Creator Rewards', register: 'Đăng ký tài khoản' };
 type HideResult = { changed: number; skipped: number; scanned: number; message: string; status: string | null };
 function hideResult(job: { kind: string; result: string | null }): HideResult | null {
   if (job.kind !== 'hide' || !job.result) return null;

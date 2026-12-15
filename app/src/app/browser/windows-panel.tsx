@@ -13,7 +13,7 @@ type Filter = 'active' | 'all';
 const OPEN = ['starting', 'open', 'logged_in', 'unverified', 'needs_verification', 'wrong_account'];
 const ACTIVE_JOB = ['queued', 'claimed', 'running'];
 const statusLabel: Record<string, string> = { starting: 'Đang mở', open: 'Đã mở', needs_verification: 'Cần xác minh', unverified: 'Chưa xác minh', logged_in: 'Đã đăng nhập', wrong_account: 'Nhầm tài khoản', closed: 'Đã đóng', error: 'Có lỗi', interrupted: 'Bị gián đoạn', revoked: 'Đã thu hồi' };
-const jobLabel: Record<string, string> = { open: 'Mở trình duyệt', close: 'Đóng', hide: 'Ẩn bài', post: 'Đăng video', preview: 'Xem trước video' };
+const jobLabel: Record<string, string> = { open: 'Mở trình duyệt', close: 'Đóng', hide: 'Ẩn bài', post: 'Đăng video', preview: 'Xem trước video', feed: 'Lướt feed', rename: 'Đổi username', rewards: 'Kiểm tra Creator Rewards' };
 const stateLabel: Record<string, string> = { queued: 'chờ luồng trống', claimed: 'máy đã nhận', running: 'đang chạy' };
 const tone = (status: string) => status === 'logged_in' ? 'good' : ['needs_verification', 'wrong_account', 'error', 'interrupted'].includes(status) ? 'warn' : OPEN.includes(status) ? 'good' : 'neutral';
 
