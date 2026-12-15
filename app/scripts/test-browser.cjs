@@ -24,7 +24,8 @@ function load(relative) {
   new Function('require', 'module', 'exports', compiled)(req, module, module.exports);
   return module.exports;
 }
-const sqlite = new SQLite(':memory:');
+let sqlLog = null; // set to [] to record the SQL a step runs
+const sqlite = new SQLite(':memory:', { verbose: (q) => { if (sqlLog) sqlLog.push(q); } });
 const migrationDir = path.join(root, 'drizzle/migrations');
 for (const f of fs.readdirSync(migrationDir).filter(f => f.endsWith('.sql')).sort()) sqlite.exec(fs.readFileSync(path.join(migrationDir, f), 'utf8'));
 const schema = load('src/lib/db/schema.ts'); db = drizzle(sqlite, { schema });
@@ -88,6 +89,11 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     await s.queue(1, { deviceId: device.deviceId, kind: 'open', ids: [3] });
     await s.saveProxy(1, { id: p.id, name: p.name, server: p.server });
     const next = await s.sync(auth, { runId: 'run1', capacity: 2, knownJobs: [job.id] });
+    // A sync runs every few seconds per machine: it must never read a whole table (D1 read quota).
+    sqlLog = []; await s.sync(auth, { runId: 'run1', capacity: 2, knownJobs: [job.id] }); const ran = sqlLog; sqlLog = null;
+    assert.ok(ran.length > 3);
+    for (const q of ran.filter((x) => /^(select|update|delete)/i.test(x)))
+      for (const step of sqlite.prepare('EXPLAIN QUERY PLAN ' + q).all()) assert.doesNotMatch(step.detail, /^SCAN (browser_|accounts)/, q);
     await assert.rejects(s.claim(auth, next.job.id));
     await s.queue(1, { deviceId: device.deviceId, kind: 'close', ids: [1] });
     const close = await s.sync(auth, { runId: 'run1', capacity: 0, knownJobs: [job.id] });
@@ -820,6 +826,8 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     assert.deepEqual(listed.structuredContent.images.map(i => i.id), [img2.id]);
     const made = await tool(1, 'create_image_upload_link', {});
     assert.equal(made.isError, false); assert.match(made.structuredContent.upload_page, /\/tai-anh\?t=sml_/);
+    assert.ok(made.structuredContent.send_command.includes(made.structuredContent.post_url));
+    assert.ok(made.structuredContent.if_blocked.includes(new URL(origin).host));
     const foreign = await tool(2, 'publish_to_pages', { page_ids: ['111'], message: 'x', image_ids: [img.id] });
     assert.equal(foreign.isError, true); assert.match(foreign.content[0].text, /Không tìm thấy/);
     // Delete (owner only) and expiry: gone from the public URL; expired pieces purged.

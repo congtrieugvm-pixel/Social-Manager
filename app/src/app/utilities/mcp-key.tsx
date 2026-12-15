@@ -79,6 +79,12 @@ export default function McpKeyCard() {
         <li><strong>Claude Code</strong><p>Chạy lệnh dưới, rồi gõ <code>/mcp</code> trong Claude Code để bấm đăng nhập (cũng chỉ một lần). Hoặc dùng key: tạo key bên dưới, thêm <code>--header &quot;Authorization: Bearer &lt;MCP_KEY&gt;&quot;</code>.</p></li>
       </ol>
       <Row label="Lệnh thêm MCP" value={`claude mcp add --transport http social-manager ${url}`} id="cc" />
+      <ol className={styles.steps} start={3}>
+        <li><strong>Để Claude tự tải ảnh và không hỏi phép (cài một lần)</strong>
+          <p>Settings → <b>Capabilities</b> → bật <b>Use the internet while making files</b> → <b>Allowed websites</b> → <b>Manage</b> → <b>Add a website</b>, dán tên miền dưới đây, rồi mở cuộc trò chuyện mới.</p>
+          <p>Settings → <b>Connectors</b> → chọn connector này → <b>Tool permissions</b> → đặt <b>Always allow</b> cho “Tải ảnh lên” (create_image_upload_link).</p></li>
+      </ol>
+      <Row label="Tên miền cho phép" value={origin.replace(/^https?:\/\//, "")} id="host" />
 
       <div style={{ borderTop: "1px solid var(--line)", marginTop: 14, paddingTop: 12, display: "grid", gap: 10 }}>
         <b style={{ fontSize: 13.5 }}>Key và kết nối đang hoạt động</b>

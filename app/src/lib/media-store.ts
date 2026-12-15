@@ -133,6 +133,7 @@ export async function createUploadLink(owner: number, origin: string) {
     token,
     page: `${base}/tai-anh?t=${token}`,
     postUrl: `${base}/api/media?t=${token}`,
+    host: new URL(base).host,
     expiresAt: new Date((t + UPLOAD_LINK_TTL) * 1000).toISOString(),
   };
 }

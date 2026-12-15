@@ -719,7 +719,9 @@ export async function relocate(owner: number, b: Record<string, unknown>) {
 async function allowedProfiles(device: Device) {
   return db.select({ id: profiles.id, accountId: profiles.accountId, jobId: profiles.jobId }).from(profiles)
     .innerJoin(accounts, and(eq(accounts.id, profiles.accountId), eq(accounts.ownerUserId, device.ownerUserId)))
-    .innerJoin(jobs, and(eq(jobs.id, profiles.jobId), eq(jobs.state, "running")))
+    // Device + account on the job side too: the database then starts from this machine's few running
+    // jobs (index) instead of reading every profile — this runs every few seconds per machine.
+    .innerJoin(jobs, and(eq(jobs.id, profiles.jobId), eq(jobs.accountId, profiles.accountId), eq(jobs.deviceId, device.id), eq(jobs.state, "running")))
     .where(and(eq(profiles.deviceId, device.id), eq(profiles.ownerUserId, device.ownerUserId)));
 }
 export async function sync(device: Device, b: Record<string, unknown>) {

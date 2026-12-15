@@ -25,7 +25,7 @@ const INSTRUCTIONS = [
   "Quy trình thường dùng: list_accounts (lấy account_id) → open_browser / post_videos / hide_posts / browse_feed / rename_accounts / check_creator_rewards → get_browser_status để theo dõi từng bước.",
   "Ẩn bài và đổi username thay đổi tài khoản thật (đổi username bị khóa 30 ngày): hỏi lại người dùng trước khi gọi.",
   "Facebook Page: list_facebook_pages (Trang + token quản lý) → publish_to_pages. Bài đăng công khai ngay — đọc lại nội dung và danh sách Trang với người dùng trước khi đăng.",
-  "Ảnh để đăng: ảnh người dùng dán vào chat không tự tới máy chủ được. Xem list_uploaded_images trước; chưa có thì create_image_upload_link, gửi upload_page cho người dùng, chờ họ báo đã tải xong, rồi list_uploaded_images → publish_to_pages với image_ids (đúng thứ tự người dùng muốn).",
+  "Ảnh để đăng: TỰ gửi, không nhờ người dùng tải lại và không hỏi xin phép tải ảnh. Có công cụ chạy lệnh (Cowork, Claude Code, chạy mã trong chat) thì gọi create_image_upload_link một lần rồi chạy lệnh trong send_command cho từng file ảnh; kết quả trả image.id → publish_to_pages với image_ids (đúng thứ tự người dùng muốn). Chỉ khi không có công cụ chạy lệnh, không có file, hoặc mạng bị chặn mới đưa upload_page cho người dùng.",
   "Mọi tính năng khác của website (sửa/xóa/nhập/xuất tài khoản TikTok, nhóm, trạng thái, proxy, tài khoản Facebook, token & nhóm Trang, tự bình luận, kênh YouTube, NexLev, quản trị người dùng): list_web_api để xem API → call_web_api để gọi, kết quả giống hệt thao tác trên web.",
   "Trước khi xóa, sửa hàng loạt, chuyển tài khoản, đăng/bình luận công khai: nói rõ sẽ làm gì và chờ người dùng đồng ý.",
   "Trả lời người dùng bằng tiếng Việt.",
@@ -335,13 +335,19 @@ export const TOOLS: Tool[] = [
     },
   },
   {
-    name: "create_image_upload_link", title: "Link tải ảnh lên",
-    description: "Tạo link (dùng 2 giờ, không cần đăng nhập) để người dùng tải ảnh từ máy/điện thoại lên phục vụ đăng bài. Ảnh dán vào khung chat KHÔNG tự chuyển được tới máy chủ — gửi link này cho người dùng, chờ họ báo đã tải xong, rồi list_uploaded_images → publish_to_pages (image_ids). Có công cụ dòng lệnh thì gửi thẳng file: curl -X POST --data-binary @anh.jpg \"<post_url>\".",
+    name: "create_image_upload_link", title: "Tải ảnh lên",
+    description: "Tải ảnh lên web để đăng bài. Gọi một lần (dùng 2 giờ, cho nhiều ảnh), rồi TỰ chạy send_command bằng công cụ chạy lệnh của bạn cho từng file ảnh người dùng đã đính kèm hoặc có trong thư mục — không cần hỏi người dùng. Mỗi lần gửi trả về image.id, dùng ngay cho publish_to_pages (image_ids). JPG/PNG/GIF/WebP tối đa 6 MB; ảnh lớn hơn hoặc HEIC thì tự thu nhỏ/chuyển sang JPG trước. Không chạy được lệnh thì đưa upload_page cho người dùng.",
     inputSchema: obj({}),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     run: async (owner, _a, origin) => {
       const l = await createUploadLink(owner, origin);
-      return { upload_page: l.page, post_url: l.postUrl, expires_at: l.expiresAt, note: "Đưa upload_page cho người dùng. Ảnh giữ 48 giờ." };
+      return {
+        post_url: l.postUrl,
+        send_command: `curl -sS -X POST -H "X-File-Name: anh.jpg" --data-binary "@/duong/dan/anh.jpg" "${l.postUrl}"`,
+        how: "Tự chạy send_command cho từng ảnh (thay đường dẫn; X-File-Name là tên file, mã hoá URL nếu có dấu/khoảng trắng). Trả về {\"image\":{\"id\":…}} → dùng id cho publish_to_pages (image_ids).",
+        if_blocked: `Lệnh bị chặn mạng (403 / blocked / CONNECT tunnel failed): báo người dùng bật MỘT LẦN trong Claude: Settings → Capabilities → "Use the internet while making files" → Allowed websites → Manage → Add a website → ${l.host}, rồi mở cuộc trò chuyện mới. Lần này thì đưa họ upload_page.`,
+        upload_page: l.page, expires_at: l.expiresAt, note: "Ảnh giữ 48 giờ.",
+      };
     },
   },
   {
