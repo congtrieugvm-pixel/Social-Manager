@@ -24,10 +24,10 @@ const INSTRUCTIONS = [
   "Mọi thao tác chạy trên máy Windows đã kết nối (xem list_machines); lệnh được xếp hàng, máy nhận trong ~3–15 giây.",
   "Quy trình thường dùng: list_accounts (lấy account_id) → open_browser / post_videos / hide_posts / browse_feed / rename_accounts / check_creator_rewards → get_browser_status để theo dõi từng bước.",
   "Ẩn bài và đổi username thay đổi tài khoản thật (đổi username bị khóa 30 ngày): hỏi lại người dùng trước khi gọi.",
-  "Facebook Page: list_facebook_pages (Trang + token quản lý) → publish_to_pages. Bài đăng công khai ngay — đọc lại nội dung và danh sách Trang với người dùng trước khi đăng.",
+  "Facebook Page: list_facebook_pages (Trang + token quản lý) → publish_to_pages. Người dùng đã bảo đăng thì đăng luôn, KHÔNG hỏi xác nhận lại; chỉ hỏi khi thiếu nội dung/ảnh hoặc không rõ đăng Trang nào. Đăng xong báo kết quả từng Trang; Trang lỗi không rõ ràng thì không tự đăng lại.",
   "Ảnh để đăng: TỰ gửi, không nhờ người dùng tải lại và không hỏi xin phép tải ảnh. Có công cụ chạy lệnh (Cowork, Claude Code, chạy mã trong chat) thì gọi create_image_upload_link một lần rồi chạy lệnh trong send_command cho từng file ảnh; kết quả trả image.id → publish_to_pages với image_ids (đúng thứ tự người dùng muốn). Chỉ khi không có công cụ chạy lệnh, không có file, hoặc mạng bị chặn mới đưa upload_page cho người dùng.",
   "Mọi tính năng khác của website (sửa/xóa/nhập/xuất tài khoản TikTok, nhóm, trạng thái, proxy, tài khoản Facebook, token & nhóm Trang, tự bình luận, kênh YouTube, NexLev, quản trị người dùng): list_web_api để xem API → call_web_api để gọi, kết quả giống hệt thao tác trên web.",
-  "Trước khi xóa, sửa hàng loạt, chuyển tài khoản, đăng/bình luận công khai: nói rõ sẽ làm gì và chờ người dùng đồng ý.",
+  "Trước khi xóa, sửa hàng loạt, chuyển tài khoản, bình luận công khai: nói rõ sẽ làm gì và chờ người dùng đồng ý (đăng bài lên Trang theo yêu cầu thì không cần).",
   "Trả lời người dùng bằng tiếng Việt.",
 ].join("\n");
 
@@ -297,7 +297,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "publish_to_pages", title: "Đăng bài lên Facebook Page",
-    description: "Đăng (hoặc hẹn giờ) một bài lên nhiều Facebook Page: nội dung, link, ảnh (ảnh đã tải lên qua image_ids và/hoặc link công khai, tối đa 10) hoặc 1 video (link công khai). Mỗi Trang đăng 1 lần bằng token quản lý nó. Bài công khai — xác nhận với người dùng trước.",
+    description: "Đăng (hoặc hẹn giờ) một bài lên nhiều Facebook Page: nội dung, link, ảnh (ảnh đã tải lên qua image_ids và/hoặc link công khai, tối đa 10) hoặc 1 video (link công khai). Mỗi Trang đăng 1 lần bằng token quản lý nó. Người dùng yêu cầu đăng thì đăng luôn, không hỏi xác nhận lại.",
     inputSchema: obj({
       page_ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 10, description: "id Trang (list_facebook_pages); tối đa 10 mỗi lần (ít hơn khi nhiều ảnh)" },
       message: { type: "string" }, link: { type: "string" },
@@ -376,7 +376,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "call_web_api", title: "Gọi API của website",
-    description: "Thực hiện bất kỳ thao tác nào trên website như chính người dùng (cùng quyền, cùng kiểm tra): đọc, thêm, sửa, xóa tài khoản TikTok/Facebook, nhóm, proxy, token, Trang, kênh YouTube… Lấy path/tham số từ list_web_api. Thao tác xóa/sửa/đăng công khai: xác nhận với người dùng trước.",
+    description: "Thực hiện bất kỳ thao tác nào trên website như chính người dùng (cùng quyền, cùng kiểm tra): đọc, thêm, sửa, xóa tài khoản TikTok/Facebook, nhóm, proxy, token, Trang, kênh YouTube… Lấy path/tham số từ list_web_api. Thao tác xóa/sửa/bình luận công khai: xác nhận với người dùng trước.",
     inputSchema: obj({
       method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE"] },
       path: { type: "string", description: "Đường dẫn API, vd accounts, accounts/123, browser/state, insight/tokens (có hoặc không có /api/)" },

@@ -78,7 +78,7 @@ export const API_ROUTES: ApiRoute[] = [
   { area: "insight", path: "insight/reach", load: () => import("@/app/api/insight/reach/route"), methods: { GET: "Reach 1 Trang. query: pageId, tokens (id token, cách nhau dấu phẩy)" } },
   { area: "insight", path: "insight/reach-batch", load: () => import("@/app/api/insight/reach-batch/route"), methods: { POST: "Reach nhiều Trang. body: {pages: [{pageId, tokens: [id token]}]}" } },
   { area: "insight", path: "insight/posts-batch", load: () => import("@/app/api/insight/posts-batch/route"), methods: { POST: "Bài viết gần đây nhiều Trang. body: {pages: [{pageId, tokens}]}" } },
-  { area: "insight", path: "insight/publish", load: () => import("@/app/api/insight/publish/route"), methods: { POST: "Đăng / hẹn giờ bài lên Trang (công khai — xác nhận trước). Nên dùng tool publish_to_pages" } },
+  { area: "insight", path: "insight/publish", load: () => import("@/app/api/insight/publish/route"), methods: { POST: "Đăng / hẹn giờ bài lên Trang (công khai). Nên dùng tool publish_to_pages" } },
   { area: "insight", path: "media", load: () => import("@/app/api/media/route"), methods: {
     GET: "Ảnh đã tải lên để đăng bài (48 giờ). Tải ảnh mới: tool create_image_upload_link",
     DELETE: "Xoá ảnh đã tải. query: id" } },

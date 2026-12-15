@@ -82,7 +82,7 @@ export default function McpKeyCard() {
       <ol className={styles.steps} start={3}>
         <li><strong>Để Claude tự tải ảnh và không hỏi phép (cài một lần)</strong>
           <p>Settings → <b>Capabilities</b> → bật <b>Use the internet while making files</b> → <b>Allowed websites</b> → <b>Manage</b> → <b>Add a website</b>, dán tên miền dưới đây, rồi mở cuộc trò chuyện mới.</p>
-          <p>Settings → <b>Connectors</b> → chọn connector này → <b>Tool permissions</b> → đặt <b>Always allow</b> cho “Tải ảnh lên” (create_image_upload_link).</p></li>
+          <p>Settings → <b>Connectors</b> → chọn connector này → <b>Tool permissions</b> → đặt <b>Always allow</b> cho “Tải ảnh lên” (create_image_upload_link) và “Đăng bài lên Facebook Page” (publish_to_pages).</p></li>
       </ol>
       <Row label="Tên miền cho phép" value={origin.replace(/^https?:\/\//, "")} id="host" />
 
