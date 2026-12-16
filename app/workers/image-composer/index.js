@@ -3,6 +3,7 @@ import { Resvg, initWasm } from "@resvg/resvg-wasm";
 import resvgWasm from "@resvg/resvg-wasm/index_bg.wasm";
 import interBlack from "./fonts/Inter-Black.ttf";
 import interExtraBold from "./fonts/Inter-ExtraBold.ttf";
+import { coverGravity } from "./crop.js";
 import { SIZE, renderOverlay } from "./overlay.js";
 
 // The only places photos may come from (also checked on every redirect).
@@ -10,7 +11,7 @@ const HOSTS = new Set(["upload.wikimedia.org", "live.staticflickr.com"]);
 const MAX_SOURCE = 15 * 1024 * 1024;
 const TIMEOUT_MS = 25_000;
 // 1×1 black PNG, stretched to the 1080×1080 canvas everything is drawn on.
-const BLACK_PIXEL = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"), (c) => c.charCodeAt(0));
+const BLACK_PIXEL = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"), (c) => c.charCodeAt(0));
 
 class Refused extends Error {}
 const fonts = [new Uint8Array(interBlack), new Uint8Array(interExtraBold)];
@@ -34,6 +35,7 @@ function isPhoto(b) {
 async function download(raw, userAgent) {
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   let url = raw;
+  let waits = 0;
   for (let hop = 0; hop < 4; hop++) {
     const u = allowed(url);
     if (!u) throw new Refused("Chỉ nhận link ảnh https từ upload.wikimedia.org hoặc live.staticflickr.com");
@@ -45,6 +47,14 @@ async function download(raw, userAgent) {
       url = new URL(res.headers.get("location"), u).href;
       continue;
     }
+    // Wikimedia throttles bursts: wait a little and ask again, twice at most.
+    if ((res.status === 429 || res.status === 503) && waits < 2) {
+      await res.body?.cancel();
+      await new Promise((done) => setTimeout(done, 2000 * ++waits));
+      hop--;
+      continue;
+    }
+    if (res.status === 429) { await res.body?.cancel(); throw new Refused(`${u.hostname} đang giới hạn lượt tải — chờ khoảng 1 phút rồi thử lại`); }
     if (!res.ok || !res.body) { await res.body?.cancel(); throw new Refused(`Không tải được ảnh: ${u.hostname} trả về HTTP ${res.status}`); }
     const tooBig = () => new Refused(`Ảnh gốc quá lớn (tối đa ${MAX_SOURCE / 1024 / 1024} MB) — dùng bản thu nhỏ của ảnh`);
     if (Number(res.headers.get("content-length")) > MAX_SOURCE) { await res.body.cancel(); throw tooBig(); }
@@ -83,11 +93,11 @@ export class ImageComposer extends DurableObject {
       const { IMAGES } = this.env;
       const width = SIZE / photos.length;
       let canvas = IMAGES.input(stream(BLACK_PIXEL)).transform({ width: SIZE, height: SIZE, fit: "cover" });
-      photos.forEach((bytes, i) => {
-        // cover + gravity: the focus point keeps its relative place, so it is always inside the crop.
-        const photo = IMAGES.input(stream(bytes)).transform({ width, height: SIZE, fit: "cover", gravity: { x: spec.photos[i].focus_x, y: spec.photos[i].focus_y } });
+      for (const [i, bytes] of photos.entries()) {
+        const gravity = coverGravity(await IMAGES.info(stream(bytes)), { width, height: SIZE }, spec.photos[i]);
+        const photo = IMAGES.input(stream(bytes)).transform({ width, height: SIZE, fit: "cover", gravity });
         canvas = canvas.draw(photo, { left: i * width, top: 0 });
-      });
+      }
       const result = await canvas.draw(IMAGES.input(stream(overlay)), { left: 0, top: 0 }).output({ format: "image/jpeg", quality: 92 });
       return new Response(result.image(), { headers: { "content-type": "image/jpeg" } });
     } catch (e) {
