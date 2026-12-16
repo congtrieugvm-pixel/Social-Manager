@@ -16,6 +16,7 @@ import { loadCandidates } from "@/lib/insight-tokens";
 import { callsPerPage, checkPost, publishToPage } from "@/lib/page-publish";
 import { callWebApi, listWebApi } from "@/lib/mcp-api";
 import { createUploadLink, imageUrlsFor, listImages } from "@/lib/media-store";
+import { composePostImage } from "@/lib/post-image";
 
 export const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const SERVER_INFO = { name: "social-manager", title: "Social Manager", version: "1.0.0" };
@@ -26,6 +27,7 @@ const INSTRUCTIONS = [
   "Ẩn bài và đổi username thay đổi tài khoản thật (đổi username bị khóa 30 ngày): hỏi lại người dùng trước khi gọi.",
   "Facebook Page: list_facebook_pages (Trang + token quản lý) → publish_to_pages. Người dùng đã bảo đăng thì đăng luôn, KHÔNG hỏi xác nhận lại; chỉ hỏi khi thiếu nội dung/ảnh hoặc không rõ đăng Trang nào. Đăng xong báo kết quả từng Trang; Trang lỗi không rõ ràng thì không tự đăng lại.",
   "Ảnh để đăng: TỰ gửi, không nhờ người dùng tải lại và không hỏi xin phép tải ảnh. Có công cụ chạy lệnh (Cowork, Claude Code, chạy mã trong chat) thì gọi create_image_upload_link một lần rồi chạy lệnh trong send_command cho từng file ảnh; kết quả trả image.id → publish_to_pages với image_ids (đúng thứ tự người dùng muốn). Chỉ khi không có công cụ chạy lệnh, không có file, hoặc mạng bị chặn mới đưa upload_page cho người dùng.",
+  "Cần ảnh đăng bài ghép chữ từ ảnh Wikimedia/Flickr: compose_post_image (máy chủ tự tải ảnh, ghép chữ, lưu 48 giờ) → dùng id trả về cho publish_to_pages (image_ids).",
   "Mọi tính năng khác của website (sửa/xóa/nhập/xuất tài khoản TikTok, nhóm, trạng thái, proxy, tài khoản Facebook, token & nhóm Trang, tự bình luận, kênh YouTube, NexLev, quản trị người dùng): list_web_api để xem API → call_web_api để gọi, kết quả giống hệt thao tác trên web.",
   "Trước khi xóa, sửa hàng loạt, chuyển tài khoản, bình luận công khai: nói rõ sẽ làm gì và chờ người dùng đồng ý (đăng bài lên Trang theo yêu cầu thì không cần).",
   "Trả lời người dùng bằng tiếng Việt.",
@@ -356,6 +358,28 @@ export const TOOLS: Tool[] = [
     inputSchema: obj({ limit: { type: "integer", minimum: 1, maximum: 50, default: 20 } }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async (owner, a, origin) => ({ images: await listImages(owner, origin, a.limit == null ? 20 : intArg(a.limit, "limit", 1, 50)) }),
+  },
+  {
+    name: "compose_post_image", title: "Ghép chữ vào ảnh đăng bài",
+    description: "Tạo ảnh đăng bài 1080×1080 (JPEG): máy chủ tự tải 1–2 ảnh gốc từ link công khai, cắt theo điểm cần giữ, ghép nhãn đỏ, tiêu đề vàng, dòng phụ và nguồn ảnh, rồi lưu vào kho ảnh đã tải lên (48 giờ). Trả về {id, url, width, height, size}; dùng id ngay cho publish_to_pages (image_ids). Chỉ nhận ảnh từ upload.wikimedia.org và live.staticflickr.com, tối đa 15 MB mỗi ảnh. Chữ tự in hoa và tự thu nhỏ cho vừa khung: headline dưới ~12 ký tự thì chữ to nhất. Không dùng emoji.",
+    inputSchema: obj({
+      layout: { type: "string", enum: ["single", "split"], description: "single = 1 ảnh phủ kín; split = 2 ảnh cạnh nhau (trái, phải)" },
+      photos: {
+        type: "array", minItems: 1, maxItems: 2, description: "1 ảnh cho single, 2 ảnh cho split",
+        items: obj({
+          url: { type: "string", description: "Link trực tiếp tới file ảnh (https://upload.wikimedia.org/… hoặc https://live.staticflickr.com/…)" },
+          focus_x: { type: "number", minimum: 0, maximum: 1, default: 0.5, description: "Điểm cần giữ khi cắt, theo chiều ngang (0 = trái, 1 = phải)" },
+          focus_y: { type: "number", minimum: 0, maximum: 1, default: 0.3, description: "Điểm cần giữ khi cắt, theo chiều dọc (0 = trên, 1 = dưới)" },
+        }, ["url"]),
+      },
+      tag: { type: "string", maxLength: 60, description: "Nhãn nhỏ góc trên trái" },
+      headline: { type: "string", minLength: 1, maxLength: 60, description: "Tiêu đề lớn" },
+      subline: { type: "string", maxLength: 100, description: "Câu hỏi hoặc dòng phụ dưới tiêu đề" },
+      credit: { type: "string", maxLength: 160, description: 'Nguồn ảnh, ví dụ "Photo: Erik Drost, CC BY 2.0"' },
+      filename: { type: "string", maxLength: 120, description: "Tên file lưu" },
+    }, ["layout", "photos", "headline"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    run: async (owner, a, origin) => composePostImage(owner, a, origin),
   },
   {
     name: "cancel_job", title: "Hủy lệnh đang chờ",

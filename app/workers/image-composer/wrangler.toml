@@ -1,0 +1,34 @@
+# Post image composer (MCP tool compose_post_image): downloads 1–2 photos, crops them, draws the text
+# and returns a 1080×1080 JPEG. Kept apart from the main Worker because drawing text needs far more
+# CPU than a Free-plan Worker request gets (10 ms); it runs inside a Durable Object instead, and the
+# photo decoding / cropping / JPEG encoding is done by Cloudflare Images (5,000 free per month).
+# Reachable only through the main Worker's service binding (no public URL).
+# Deployed by CI before the main Worker: `npx wrangler deploy -c workers/image-composer/wrangler.toml`.
+name = "social-manager-composer"
+main = "index.js"
+compatibility_date = "2026-04-01"
+workers_dev = false
+preview_urls = false
+
+[observability]
+enabled = true
+
+[vars]
+# Wikimedia asks automated clients to identify themselves; add a contact (page or e-mail) here if wanted.
+USER_AGENT = "post-image-composer/1.0 (Cloudflare Worker)"
+
+[images]
+binding = "IMAGES"
+
+[[durable_objects.bindings]]
+name = "COMPOSER"
+class_name = "ImageComposer"
+
+# SQLite-backed class: the only kind the Workers Free plan allows. Nothing is stored.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ImageComposer"]
+
+[[rules]]
+type = "Data"
+globs = ["**/*.ttf"]

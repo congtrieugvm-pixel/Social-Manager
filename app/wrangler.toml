@@ -31,3 +31,9 @@ INITIAL_ADMIN_USERNAME = "admin"
 [[services]]
 binding = "TIKTOK_FETCHER"
 service = "social-manager-tiktok"
+
+# ── Post image composer (workers/image-composer) ─────────────────
+# Builds the images of the MCP tool compose_post_image (src/lib/post-image.ts).
+[[services]]
+binding = "IMAGE_COMPOSER"
+service = "social-manager-composer"

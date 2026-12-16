@@ -23,6 +23,7 @@
     "test:posting-plan": "node scripts/test-posting-plan.cjs"
   },
   "dependencies": {
+    "@resvg/resvg-wasm": "^2.6.2",
     "@tobyg74/tiktok-api-dl": "^1.3.7",
     "better-sqlite3": "^12.9.0",
     "class-variance-authority": "^0.7.1",

@@ -839,6 +839,32 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     await ms.deleteImage(2, img2.id);
     assert.equal(sqlite.prepare('SELECT count(*) n FROM media_files').get().n, 0);
   });
+  await test('compose_post_image: input checks, allowed hosts, saved for its owner, composer errors', async () => {
+    const pi = load('src/lib/post-image.ts'), ms = load('src/lib/media-store.ts'), m = load('src/lib/mcp-server.ts');
+    const origin = 'https://site.test', url = 'https://upload.wikimedia.org/a/b.jpg';
+    const good = { layout: 'single', photos: [{ url }], headline: '31 & 10', subline: 'Có phải ngôi sao?', credit: '© Ai đó', filename: 'x/reaves.png' };
+    const spec = pi.checkPostImage(good);
+    assert.deepEqual(spec.photos, [{ url, focus_x: 0.5, focus_y: 0.3 }]);
+    for (const u of ['http://upload.wikimedia.org/a.jpg', 'https://upload.wikimedia.org.evil.com/a.jpg', 'https://evil.com/?upload.wikimedia.org', 'https://u:p@upload.wikimedia.org/a.jpg', 'https://upload.wikimedia.org:8443/a.jpg', 'https://127.0.0.1/a.jpg', 'x', null])
+      assert.throws(() => pi.checkPostImage({ ...good, photos: [{ url: u }] }), /chỉ nhận link/, String(u));
+    for (const [patch, re] of [[{ layout: 'grid' }, /layout/], [{ layout: 'split' }, /đúng 2 ảnh/], [{ photos: [{ url }, { url }] }, /đúng 1 ảnh/], [{ headline: ' ' }, /Thiếu headline/], [{ headline: 'WOW 🔥' }, /không vẽ được/], [{ photos: [{ url, focus_x: 1.2 }] }, /focus_x/]])
+      assert.throws(() => pi.checkPostImage({ ...good, ...patch }), re);
+    const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(300, 1)]);
+    let sent;
+    const out = await pi.composePostImage(1, good, origin, { fetch: async (_u, init) => { sent = JSON.parse(init.body); return new Response(jpg); } });
+    assert.equal(sent.headline, '31 & 10');
+    assert.deepEqual(out, { id: out.id, url: `${origin}/api/media/${out.id}`, width: 1080, height: 1080, size: 304 });
+    const listed = await ms.listImages(1, origin);
+    assert.equal(listed[0].id, out.id); assert.equal(listed[0].name, 'x-reaves.jpg');
+    assert.deepEqual(await ms.imageUrlsFor(1, [out.id], origin), [out.url]);
+    await assert.rejects(ms.imageUrlsFor(2, [out.id], origin));
+    await assert.rejects(pi.composePostImage(1, good, origin, { fetch: async () => Response.json({ error: 'Ảnh gốc quá lớn' }, { status: 400 }) }), /quá lớn/);
+    await assert.rejects(pi.composePostImage(1, good, origin, { fetch: async () => new Response('x', { status: 500 }) }), /đang lỗi/);
+    assert.equal((await ms.listImages(1, origin)).length, 1, 'failures store nothing');
+    const r = (await m.handleRpc(1, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'compose_post_image', arguments: { ...good, photos: [] } } }, origin)).result;
+    assert.equal(r.isError, true);
+    await ms.deleteImage(1, out.id);
+  });
   console.log(`${passed} browser integration scenarios passed (isolated in-memory SQLite).`);
   sqlite.close();
 })().catch(e => { console.error(e); process.exitCode = 1; });
