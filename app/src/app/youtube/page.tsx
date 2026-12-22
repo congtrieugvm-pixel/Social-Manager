@@ -67,12 +67,17 @@ function ago(iso: string | number): string {
   return new Date(t).toLocaleDateString("vi-VN");
 }
 
+// Cloudflare sometimes cuts a request short; wait this long before each new try.
+const LOAD_RETRY_MS = [1000, 3000];
+
 const tracked = (c: Channel) => c.kind !== "link";
 
 export default function YoutubePage() {
   const [channels, setChannels] = useState<Channel[] | null>(null);
   const [groups, setGroups] = useState<Group[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // The list could not be loaded: say so instead of looking like nothing was saved.
+  const [loadFailed, setLoadFailed] = useState(false);
   const [filter, setFilter] = useState<number | null>(null); // null = all
   const [query, setQuery] = useState("");
   const [onlyNew, setOnlyNew] = useState(false);
@@ -87,12 +92,24 @@ export default function YoutubePage() {
   channelsRef.current = channels;
 
   const load = useCallback(async () => {
-    const res = await fetch("/api/youtube/channels", { cache: "no-store" });
-    const data = await safeJson<{ channels: Channel[]; groups: Group[] }>(res);
-    if (data.error) {
-      setError(data.error);
-      setChannels((c) => c ?? []);
-      return null;
+    setLoadFailed(false);
+    let data: { channels: Channel[]; groups: Group[]; error?: string };
+    for (let attempt = 0; ; attempt++) {
+      let retry = true;
+      try {
+        const res = await fetch("/api/youtube/channels", { cache: "no-store" });
+        retry = res.status >= 500 || res.status === 429;
+        data = await safeJson<{ channels: Channel[]; groups: Group[] }>(res);
+      } catch (e) {
+        data = { channels: [], groups: [], error: `Lỗi kết nối: ${e instanceof Error ? e.message : String(e)}` };
+      }
+      if (!data.error) break;
+      if (!retry || attempt >= LOAD_RETRY_MS.length) {
+        setError(data.error);
+        setLoadFailed(true);
+        return null;
+      }
+      await new Promise((r) => setTimeout(r, LOAD_RETRY_MS[attempt]));
     }
     setError(null);
     setChannels(data.channels);
@@ -253,7 +270,7 @@ export default function YoutubePage() {
             Tìm ngách
           </button>
           <button className={`btn${showGroups ? " btn-accent" : ""}`} onClick={() => setShowGroups((v) => !v)}>
-            Nhóm ({groups.length})
+            Nhóm{channels ? ` (${groups.length})` : ""}
           </button>
           <button className="btn btn-primary" onClick={() => setShowAdd((v) => !v)}>
             <Plus size={14} aria-hidden="true" />
@@ -292,7 +309,7 @@ export default function YoutubePage() {
         />
       )}
 
-      <div className="yt-bar">
+      {channels && <div className="yt-bar">
         <div className="yt-groups">
           <GroupChip label="Tất cả" active={filter === null} count={channels?.length ?? 0} unread={totalUnread} onClick={() => setFilter(null)} />
           {groups.map((g) => (
@@ -334,7 +351,7 @@ export default function YoutubePage() {
             /> Chọn tất cả đang hiện
           </label>
         </div>
-      </div>
+      </div>}
 
       {picked.length > 0 && (
         <div className="card yt-selbar" role="region" aria-label="Kênh đã chọn">
@@ -351,7 +368,17 @@ export default function YoutubePage() {
         </div>
       )}
 
-      {channels === null ? (
+      {channels === null && loadFailed ? (
+        <div className="card empty-state">
+          <RotateCw size={28} aria-hidden="true" />
+          <h3>Chưa tải được dữ liệu</h3>
+          <p>Đây là lỗi tải, không phải nhóm và link đã lưu bị trống. Hãy thử lại sau vài giây.</p>
+          <button className="btn btn-primary" onClick={() => void load()}>
+            <RotateCw size={16} aria-hidden="true" />
+            Thử lại
+          </button>
+        </div>
+      ) : channels === null ? (
         <SkeletonCard rows={4} />
       ) : channels.length === 0 ? (
         <div className="card empty-state">
