@@ -72,7 +72,7 @@ export const API_ROUTES: ApiRoute[] = [
   // Insight (Facebook Page)
   { area: "insight", path: "insight/tokens", load: () => import("@/app/api/insight/tokens/route"), methods: { GET: "Các token Facebook đã lưu", POST: "Thêm token. body: {token, label?}" } },
   { area: "insight", path: "insight/tokens/[id]", load: () => import("@/app/api/insight/tokens/[id]/route"), methods: { PATCH: "Đổi tên token. body: {label}", DELETE: "Xóa token" } },
-  { area: "insight", path: "insight/tokens/[id]/pages", load: () => import("@/app/api/insight/tokens/[id]/pages/route"), methods: { GET: "Đọc lại danh sách Trang token quản lý (từ Facebook)" } },
+  { area: "insight", path: "insight/tokens/[id]/pages", load: () => import("@/app/api/insight/tokens/[id]/pages/route"), methods: { GET: "Reload token: đọc lại danh sách Trang từ Facebook; trả pages (addedAt = lúc Trang được thêm vào token), added (Trang mới), removed, fetchedAt" } },
   { area: "insight", path: "insight/tokens/[id]/reveal", load: () => import("@/app/api/insight/tokens/[id]/reveal/route"), methods: { GET: "Lấy chuỗi token đầy đủ (bí mật — chỉ khi người dùng yêu cầu)" } },
   { area: "insight", path: "insight/snapshots", load: () => import("@/app/api/insight/snapshots/route"), methods: { GET: "Dữ liệu Insight đã lưu. query: kind = reach | pages | posts" } },
   { area: "insight", path: "insight/reach", load: () => import("@/app/api/insight/reach/route"), methods: { GET: "Reach 1 Trang. query: pageId, tokens (id token, cách nhau dấu phẩy)" } },

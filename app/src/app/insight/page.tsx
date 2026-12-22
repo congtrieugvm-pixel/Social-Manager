@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { encodeBodyHeader } from "@/lib/req-body";
+import type { TokenPage } from "@/lib/token-pages";
 import { LineChart, Sparkline, ddmm, type DayPoint } from "./charts";
 import { ContentTab } from "./content-tab";
 import { AutoCommentTab } from "./autocomment-tab";
@@ -74,9 +75,36 @@ const BATCH_CONCURRENCY = 6;
 const STALE_MS = 2 * 60 * 60_000;
 
 interface PageList {
-  pages: Array<{ id: string; name: string }>;
+  pages: TokenPage[];
   fetchedAt: number; // unix seconds
 }
+
+/** What one token reload changed, compared with the list saved before it. */
+interface ReloadResult extends PageList {
+  added: TokenPage[];
+  removed: TokenPage[];
+  /** Facebook failed on part of the list: missing pages were kept. */
+  partial: boolean;
+}
+
+// Pages first seen under a token within this time carry a "Mới" chip.
+const NEW_PAGE_S = 24 * 60 * 60;
+
+/** Every page of these tokens once, with the ids of the tokens that read it. */
+function mergePages(tokens: Token[], lists: Record<number, PageList>): Page[] {
+  const byId = new Map<string, Page>();
+  for (const t of tokens) {
+    for (const p of lists[t.id]?.pages ?? []) {
+      const cur = byId.get(p.id) ?? { id: p.id, name: p.name, tokenIds: [] };
+      if (!cur.tokenIds.includes(t.id)) cur.tokenIds.push(t.id);
+      byId.set(p.id, cur);
+    }
+  }
+  return [...byId.values()];
+}
+
+const fmtDateTime = (unix: number) =>
+  new Date(unix * 1000).toLocaleString("vi-VN", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit", year: "numeric" });
 
 async function runPool<T>(items: T[], limit: number, fn: (item: T) => Promise<void>) {
   let next = 0;
@@ -234,6 +262,7 @@ export default function InsightPage() {
   const [pickerGroupId, setPickerGroupId] = useState<number | null>(null);
   const runRef = useRef(0);
   const loadingRef = useRef(false);
+  const reloadingRef = useRef(false);
   const lastFullRef = useRef(0);
   const savedReachRef = useRef<Record<string, Reach>>({});
   // Latest groups for callbacks that run right after creating a group (their
@@ -258,15 +287,7 @@ export default function InsightPage() {
   // pages per request, 6 requests in flight.
 
   const pages = useMemo(() => {
-    const byId = new Map<string, Page>();
-    for (const t of tokens ?? []) {
-      for (const p of pagesByToken[t.id]?.pages ?? []) {
-        const cur = byId.get(p.id) ?? { id: p.id, name: p.name, tokenIds: [] };
-        if (!cur.tokenIds.includes(t.id)) cur.tokenIds.push(t.id);
-        byId.set(p.id, cur);
-      }
-    }
-    return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, "vi"));
+    return mergePages(tokens ?? [], pagesByToken).sort((a, b) => a.name.localeCompare(b.name, "vi"));
   }, [tokens, pagesByToken]);
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
@@ -277,20 +298,49 @@ export default function InsightPage() {
   }, [pagesByToken]);
 
   /** Read page lists from Graph for these tokens (and save them server-side). */
-  async function refreshLists(list: Token[]): Promise<Record<number, PageList>> {
-    const got: Record<number, PageList> = {};
+  async function refreshLists(list: Token[]): Promise<Record<number, ReloadResult>> {
+    const got: Record<number, ReloadResult> = {};
     const errors: Record<number, string> = {};
     let done = 0;
     setPagesProgress({ done: 0, total: list.length });
     await runPool(list, TOKEN_CONCURRENCY, async (t) => {
-      const r = await api<{ pages: Array<{ id: string; name: string }> }>(`/api/insight/tokens/${t.id}/pages`);
-      if (r.ok) got[t.id] = { pages: r.data.pages, fetchedAt: Math.floor(Date.now() / 1000) };
+      const r = await api<ReloadResult>(`/api/insight/tokens/${t.id}/pages`);
+      if (r.ok) got[t.id] = r.data;
       else errors[t.id] = r.data.error ?? `Lỗi ${r.status}`;
       setPagesProgress({ done: ++done, total: list.length });
     });
     setPagesByToken((prev) => ({ ...prev, ...got }));
     setTokens((prev) => prev?.map((t) => (t.id in errors ? { ...t, lastError: errors[t.id] } : t.id in got ? { ...t, lastError: null } : t)) ?? prev);
     setPagesProgress(null);
+    return got;
+  }
+
+  /** "Reload token": re-read these tokens' pages from Facebook, report what
+   *  changed, then load Reach for pages that have none yet. */
+  async function reloadTokens(list: Token[]): Promise<Record<number, ReloadResult>> {
+    if (reloadingRef.current || list.length === 0) return {};
+    reloadingRef.current = true;
+    let got: Record<number, ReloadResult> = {};
+    try {
+      got = await refreshLists(list);
+    } finally {
+      reloadingRef.current = false;
+    }
+    const results = Object.values(got);
+    const added = new Set(results.flatMap((r) => r.added.map((p) => p.id))).size;
+    const removed = new Set(results.flatMap((r) => r.removed.map((p) => p.id))).size;
+    const failed = list.filter((t) => !got[t.id]);
+    const parts: string[] = [];
+    if (results.length) {
+      parts.push(`Đã reload ${list.length === 1 ? `token “${list[0].label}”` : `${results.length}/${list.length} token`}: ${added ? `${added} Trang mới` : "không có Trang mới"}${removed ? `, ${removed} Trang không còn quyền` : ""}.`);
+    }
+    if (failed.length) parts.push(`Lỗi khi reload: ${failed.map((t) => `“${t.label}”`).join(", ")} — xem lý do ở từng token.`);
+    const partial = results.some((r) => r.partial);
+    if (partial) parts.push("Facebook chỉ trả về một phần danh sách, có thể còn thiếu Trang mới — hãy reload lại sau.");
+    setNotice({ tone: !results.length ? "err" : failed.length || partial ? "warn" : "ok", text: parts.join(" ") });
+
+    const noReach = mergePages(tokensRef.current ?? [], { ...pagesByTokenRef.current, ...got }).filter((p) => !reachAtRef.current[p.id]);
+    if (!loadingRef.current) void fetchReach(noReach);
     return got;
   }
 
@@ -367,15 +417,7 @@ export default function InsightPage() {
     try {
       const got = await refreshLists(tokens);
       const fresh = { ...pagesByTokenRef.current, ...got };
-      const byId = new Map<string, Page>();
-      for (const t of tokens) {
-        for (const p of fresh[t.id]?.pages ?? []) {
-          const cur = byId.get(p.id) ?? { id: p.id, name: p.name, tokenIds: [] };
-          if (!cur.tokenIds.includes(t.id)) cur.tokenIds.push(t.id);
-          byId.set(p.id, cur);
-        }
-      }
-      await fetchReach([...byId.values()]);
+      await fetchReach(mergePages(tokens, fresh));
       lastFullRef.current = Date.now();
     } finally {
       loadingRef.current = false;
@@ -390,7 +432,7 @@ export default function InsightPage() {
         api<{ user: { username: string } | null }>("/api/auth/me"),
         api<{ tokens: Token[] }>("/api/insight/tokens"),
         api<{ groups: Group[]; assignments: Record<string, number> }>("/api/insight/groups"),
-        api<{ items: Record<string, { data: Array<{ id: string; name: string }>; fetchedAt: number }> }>("/api/insight/snapshots?kind=pages"),
+        api<{ items: Record<string, { data: TokenPage[]; fetchedAt: number }> }>("/api/insight/snapshots?kind=pages"),
         api<{ items: Record<string, { data: Reach; fetchedAt: number }> }>("/api/insight/snapshots?kind=reach"),
       ]);
       if (me.data.user) setUsername(me.data.user.username);
@@ -851,7 +893,8 @@ export default function InsightPage() {
             onRename={renameToken}
             onAssign={assign}
             onCreateGroup={createGroup}
-            onReloadPages={() => tokens && refreshLists(tokens)}
+            lists={pagesByToken}
+            onReload={reloadTokens}
           />
         )
       ) : tab === "content" ? (
@@ -1679,7 +1722,8 @@ function TokenManager({
   onRename,
   onAssign,
   onCreateGroup,
-  onReloadPages,
+  lists,
+  onReload,
 }: {
   tokens: Token[];
   pages: Page[];
@@ -1691,7 +1735,8 @@ function TokenManager({
   onRename: (t: Token, label: string) => void;
   onAssign: (pageIds: string[], groupId: number | null) => Promise<void>;
   onCreateGroup: (name: string, color: string) => Promise<Group | null>;
-  onReloadPages: () => void;
+  lists: Record<number, PageList>;
+  onReload: (list: Token[]) => Promise<Record<number, ReloadResult>>;
 }) {
   const [raw, setRaw] = useState("");
   const [label, setLabel] = useState("");
@@ -1700,6 +1745,20 @@ function TokenManager({
   const [filter, setFilter] = useState("");
   const groupById = new Map(groups.map((g) => [g.id, g]));
   const tokenById = new Map(tokens.map((t) => [t.id, t]));
+  const [reloading, setReloading] = useState<Set<number>>(new Set());
+  const newSince = Date.now() / 1000 - NEW_PAGE_S;
+
+  /** Reload, then open the tokens that gained pages so the new ones are in view. */
+  async function reload(list: Token[]) {
+    setReloading(new Set(list.map((t) => t.id)));
+    try {
+      const got = await onReload(list);
+      const gained = Object.entries(got).filter(([, r]) => r.added.length > 0).map(([id]) => Number(id));
+      if (gained.length) setOpen((prev) => new Set([...prev, ...gained]));
+    } finally {
+      setReloading(new Set());
+    }
+  }
 
   function toggle(id: number) {
     setOpen((prev) => {
@@ -1779,15 +1838,21 @@ function TokenManager({
             <button className="btn" style={smallBtn} onClick={() => setOpen(new Set(tokens.map((t) => t.id)))}>
               Mở hết
             </button>
-            <button className="btn" style={smallBtn} onClick={onReloadPages} disabled={!!loadingPages}>
-              ↻ Đọc lại Trang
+            <button className="btn" style={smallBtn} onClick={() => void reload(tokens)} disabled={!!loadingPages} title="Đọc lại danh sách Trang của mọi token từ Facebook">
+              <RefreshCw size={13} aria-hidden="true" /> Reload tất cả token
             </button>
           </div>
 
           <div style={{ display: "grid", gap: 10 }}>
             {tokens.map((t) => {
               const term = filter.trim().toLowerCase();
-              const own = pages.filter((p) => p.tokenIds.includes(t.id));
+              const addedAt = new Map((lists[t.id]?.pages ?? []).map((p) => [p.id, p.addedAt ?? 0]));
+              // Newest pages first; the rest stay in name order.
+              const own = pages
+                .filter((p) => p.tokenIds.includes(t.id))
+                .sort((a, b) => (addedAt.get(b.id) ?? 0) - (addedAt.get(a.id) ?? 0));
+              const newCount = own.filter((p) => (addedAt.get(p.id) ?? 0) > newSince).length;
+              const updatedAt = lists[t.id]?.fetchedAt;
               const shown = term ? own.filter((p) => p.name.toLowerCase().includes(term) || p.id.includes(term)) : own;
               const isOpen = open.has(t.id) || (!!term && shown.length > 0);
               return (
@@ -1818,13 +1883,20 @@ function TokenManager({
                         {t.fbName && t.fbName !== t.label ? `${t.fbName} · ` : ""}
                         {t.preview}
                       </div>
+                      <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 3 }}>
+                        {updatedAt ? `Cập nhật lúc ${fmtDateTime(updatedAt)}` : "Chưa đọc danh sách Trang"}
+                      </div>
                     </div>
                     <span className="chip">{t.kind === "page" ? "Page token" : "User token"}</span>
+                    <button className="btn" style={{ padding: "3px 8px", fontSize: 12 }} onClick={() => void reload([t])} disabled={!!loadingPages} title="Đọc lại các Trang token này quản lý từ Facebook">
+                      <RefreshCw size={13} aria-hidden="true" /> {reloading.has(t.id) ? "Đang reload…" : "Reload token"}
+                    </button>
                     <button className="btn" style={{ padding: "3px 8px", fontSize: 12 }} onClick={() => void copyToken(t)} title="Copy toàn bộ token vào clipboard">
                       <Copy size={13} aria-hidden="true" /> Copy token
                     </button>
                     <span className="mono" style={{ fontSize: 11, color: "var(--muted)", whiteSpace: "nowrap" }}>
                       {own.length} Trang
+                      {newCount > 0 && <b style={{ color: "var(--good)" }}> · {newCount} mới</b>}
                     </span>
                     <button className="btn btn-danger" style={{ padding: "3px 8px", fontSize: 12 }} onClick={() => onDelete(t)}>
                       Xóa
@@ -1844,6 +1916,7 @@ function TokenManager({
                           <tbody>
                             {shown.map((p) => {
                               const g = assignments[p.id] ? groupById.get(assignments[p.id]) ?? null : null;
+                              const added = addedAt.get(p.id) ?? 0;
                               return (
                                 <tr key={p.id}>
                                   <td style={{ width: 36 }}>
@@ -1851,8 +1924,14 @@ function TokenManager({
                                   </td>
                                   <td>
                                     <div className="insight-ellipsis" style={{ maxWidth: 320, color: "var(--ink)" }} title={p.name}>
+                                      {added > newSince && <span className="chip" style={{ color: "var(--good)", marginRight: 6 }}>Mới</span>}
                                       {p.name}
                                     </div>
+                                    {added > 0 && (
+                                      <div style={{ fontSize: 12, color: "var(--muted)" }} title="Lúc hệ thống lần đầu thấy Trang này trong token">
+                                        Thêm vào token lúc {fmtDateTime(added)}
+                                      </div>
+                                    )}
                                     <div className="mono" style={{ fontSize: 12, color: "var(--dim)" }}>
                                       {p.id}
                                       {p.tokenIds.length > 1 ? ` · cũng qua: ${pageTokenNames(p.tokenIds.filter((id) => id !== t.id), tokenById).join(", ")}` : ""}

@@ -55,6 +55,19 @@ export async function loadSnapshots(
   return out;
 }
 
+/** One saved result, or null when it was never saved (or is corrupt). */
+export async function loadSnapshot(ownerId: number, kind: SnapshotKind, key: string): Promise<unknown> {
+  const [row] = await db
+    .select({ data: insightSnapshots.data })
+    .from(insightSnapshots)
+    .where(and(eq(insightSnapshots.ownerUserId, ownerId), eq(insightSnapshots.kind, kind), eq(insightSnapshots.key, key)));
+  try {
+    return row ? JSON.parse(row.data) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function deleteSnapshot(ownerId: number, kind: SnapshotKind, key: string): Promise<void> {
   await db
     .delete(insightSnapshots)

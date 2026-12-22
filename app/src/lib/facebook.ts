@@ -504,7 +504,14 @@ export interface FetchBusinessPagesResult {
   errors: string[];
   /** True when /me/businesses itself failed (likely missing `business_management` scope). */
   scopeMissing: boolean;
+  /** True when something failed for a passing reason (rate limit, network…), not a missing permission. */
+  transient: boolean;
 }
+
+const isTransientError = (e: unknown) => {
+  const info = parseGraphError(e);
+  return info.kind !== "permission" && info.code !== 3 && info.code !== 100;
+};
 
 // Pages accessible via Business Manager (owned_pages + client_pages).
 // Requires `business_management` scope. Returns details so the sync UI can
@@ -524,10 +531,12 @@ export async function fetchBusinessPages(
       businessCount: 0,
       errors: [e instanceof Error ? e.message : String(e)],
       scopeMissing: true,
+      transient: isTransientError(e),
     };
   }
   const all: FbPage[] = [];
   const errors: string[] = [];
+  let transient = false;
   for (const biz of businesses) {
     for (const edge of ["owned_pages", "client_pages"] as const) {
       try {
@@ -547,6 +556,7 @@ export async function fetchBusinessPages(
         }
         all.push(...pages);
       } catch (e) {
+        if (isTransientError(e)) transient = true;
         errors.push(
           `${biz.id}/${edge}: ${e instanceof Error ? e.message : String(e)}`,
         );
@@ -558,6 +568,7 @@ export async function fetchBusinessPages(
     businessCount: businesses.length,
     errors,
     scopeMissing: false,
+    transient,
   };
 }
 

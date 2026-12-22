@@ -4,15 +4,18 @@ import { loadCandidates, setTokenError } from "@/lib/insight-tokens";
 import {
   fetchBusinessPages,
   fetchMeAccounts,
+  graphFetch,
   mapTokenErrorToVi,
   parseGraphError,
   type FbPage,
 } from "@/lib/facebook";
 import { rememberPageToken } from "@/lib/page-reach";
-import { saveSnapshots } from "@/lib/insight-snapshots";
+import { mergeTokenPages, type TokenPage } from "@/lib/token-pages";
+import { loadSnapshot, saveSnapshots } from "@/lib/insight-snapshots";
 import { errorResponse, parseId } from "../../../_util";
 
-// GET → { pages: [{ id, name }] } — pages this token can read, live from
+// GET → { pages, added, removed, fetchedAt } — pages ({ id, name, addedAt? }) this
+// token can read and what changed since the last read, live from
 // Graph (classic + Business Manager). One request per token keeps each Worker
 // invocation far under the subrequest cap. A page token lists just its page.
 export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -24,9 +27,9 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     if (!c) return NextResponse.json({ error: "Không tìm thấy token" }, { status: 404 });
 
     if (c.kind === "page") {
-      const one = [{ id: c.fbId, name: c.label }];
-      await saveSnapshots(ownerId, "pages", [{ key: `t:${c.tokenId}`, data: one }]);
-      return NextResponse.json({ pages: one });
+      // Ask Facebook too, so a reload also tells whether the token still works.
+      const me = await graphFetch<{ id: string; name: string }>("/me?fields=id,name", c.token);
+      return NextResponse.json(await saveList(ownerId, c.tokenId, [{ id: me.id, name: me.name }], false));
     }
 
     const byId = new Map<string, FbPage>();
@@ -38,9 +41,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
       if (p.access_token) rememberPageToken(c.tokenId, p.id, p.access_token);
       return { id: p.id, name: p.name };
     });
-    await setTokenError(c.tokenId, null);
-    await saveSnapshots(ownerId, "pages", [{ key: `t:${c.tokenId}`, data: pages }]);
-    return NextResponse.json({ pages });
+    return NextResponse.json(await saveList(ownerId, c.tokenId, pages, biz.transient));
   } catch (e) {
     const info = parseGraphError(e);
     if (info.code === null && !(e as { graph?: unknown })?.graph) return errorResponse(e);
@@ -48,4 +49,14 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     if (tokenId) await setTokenError(tokenId, message).catch(() => {});
     return NextResponse.json({ error: message }, { status: 502 });
   }
+}
+
+async function saveList(ownerId: number, tokenId: number, fresh: Array<{ id: string; name: string }>, partial: boolean) {
+  const key = `t:${tokenId}`;
+  const saved = await loadSnapshot(ownerId, "pages", key);
+  const now = Math.floor(Date.now() / 1000);
+  const merged = mergeTokenPages(Array.isArray(saved) ? (saved as TokenPage[]) : null, fresh, { now, partial });
+  await setTokenError(tokenId, null);
+  await saveSnapshots(ownerId, "pages", [{ key, data: merged.pages }]);
+  return { ...merged, partial, fetchedAt: now };
 }
