@@ -1285,6 +1285,7 @@ export default function InsightPage() {
           groups={groups}
           assignments={assignments}
           excludeGroupId={pickerGroupId}
+          withinGroupId={parentIdOf(groupById.get(pickerGroupId)!, groupById)}
           confirmLabel={(n) => `Thêm ${n} Trang`}
           onConfirm={(ids) => assign(ids, pickerGroupId)}
           onClose={() => setPickerGroupId(null)}
@@ -1363,6 +1364,7 @@ function PagePicker({
   groups,
   assignments,
   excludeGroupId,
+  withinGroupId = null,
   initial,
   confirmLabel,
   onConfirm,
@@ -1374,6 +1376,8 @@ function PagePicker({
   assignments: Record<string, number>;
   /** Hide pages already in this group (adding to an existing group). */
   excludeGroupId?: number;
+  /** Filling a child group: offer only the pages of this parent group (its other children included). */
+  withinGroupId?: number | null;
   initial?: string[];
   confirmLabel: (n: number) => string;
   onConfirm: (pageIds: string[]) => void | Promise<void>;
@@ -1392,13 +1396,16 @@ function PagePicker({
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  // Not filed yet = in no group, or (for a child group) still right in the parent.
+  const isFiled = (id: string) => (withinGroupId === null ? !!groupOf(id) : assignments[id] !== withinGroupId);
   const term = q.trim().toLowerCase();
   const candidates = pages
     .filter((p) => excludeGroupId === undefined || assignments[p.id] !== excludeGroupId)
-    // Ungrouped pages first — they are what you usually want to file.
-    .sort((a, b) => Number(!!groupOf(a.id)) - Number(!!groupOf(b.id)) || a.name.localeCompare(b.name, "vi"));
+    .filter((p) => withinGroupId === null || isInGroup(assignments[p.id], withinGroupId, groupById))
+    // Pages not filed yet first — they are what you usually want to file.
+    .sort((a, b) => Number(isFiled(a.id)) - Number(isFiled(b.id)) || a.name.localeCompare(b.name, "vi"));
   const shown = candidates.filter(
-    (p) => (!onlyUngrouped || !groupOf(p.id)) && (!term || p.name.toLowerCase().includes(term) || p.id.includes(term)),
+    (p) => (!onlyUngrouped || !isFiled(p.id)) && (!term || p.name.toLowerCase().includes(term) || p.id.includes(term)),
   );
   const allShownOn = shown.length > 0 && shown.every((p) => sel.has(p.id));
 
@@ -1448,13 +1455,17 @@ function PagePicker({
           </label>
           <label style={{ display: "flex", gap: 6, alignItems: "center", cursor: "pointer", color: "var(--muted)" }}>
             <input type="checkbox" checked={onlyUngrouped} onChange={(e) => setOnlyUngrouped(e.target.checked)} />
-            Chỉ Trang chưa phân nhóm
+            {withinGroupId === null ? "Chỉ Trang chưa phân nhóm" : "Chỉ Trang chưa vào nhóm con nào"}
           </label>
         </div>
         <div style={{ flex: 1, minHeight: 120, overflowY: "auto", border: "1px solid var(--line)", borderRadius: 8 }}>
           {shown.length === 0 ? (
             <div style={{ padding: 16, fontSize: 12, color: "var(--muted)" }}>
-              {candidates.length === 0 ? "Không còn Trang nào để thêm." : "Không có Trang khớp."}
+              {candidates.length === 0
+                ? withinGroupId === null
+                  ? "Không còn Trang nào để thêm."
+                  : `Nhóm mẹ “${groupById.get(withinGroupId)?.name ?? ""}” không còn Trang nào để thêm — hãy thêm Trang vào nhóm mẹ trước.`
+                : "Không có Trang khớp."}
             </div>
           ) : (
             shown.map((p) => {
@@ -1631,7 +1642,12 @@ function GroupManager({
           className="input"
           aria-label="Nhóm mẹ của nhóm mới"
           value={newParent ?? ""}
-          onChange={(e) => setParentId(e.target.value ? Number(e.target.value) : null)}
+          onChange={(e) => {
+            const pid = e.target.value ? Number(e.target.value) : null;
+            setParentId(pid);
+            // Pages already picked must belong to the new parent too.
+            if (pid !== null) setNewPages((prev) => prev.filter((id) => isInGroup(assignments[id], pid, groupById)));
+          }}
           style={{ padding: "4px 28px 4px 8px", fontSize: 12, width: "auto", maxWidth: 220 }}
         >
           <option value="">Không có nhóm mẹ</option>
@@ -1752,6 +1768,7 @@ function GroupManager({
           pages={pages}
           groups={groups}
           assignments={assignments}
+          withinGroupId={newParent}
           initial={newPages}
           confirmLabel={(n) => `Xong (${n} Trang)`}
           onConfirm={(ids) => setNewPages(ids)}
@@ -1765,6 +1782,7 @@ function GroupManager({
           groups={groups}
           assignments={assignments}
           excludeGroupId={pickerGroup.id}
+          withinGroupId={parentIdOf(pickerGroup, groupById)}
           confirmLabel={(n) => `Thêm ${n} Trang`}
           onConfirm={(ids) => onAssign(ids, pickerGroup.id)}
           onClose={() => setPicker(null)}
