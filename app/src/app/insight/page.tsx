@@ -1,5 +1,6 @@
 "use client";
 
+import { groupLabel, isInGroup, orderGroups, parentIdOf, type PageGroup as Group } from "@/lib/page-groups";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { encodeBodyHeader } from "@/lib/req-body";
 import type { TokenPage } from "@/lib/token-pages";
@@ -30,12 +31,6 @@ interface Token {
   fbName: string | null;
   preview: string | null;
   lastError: string | null;
-}
-
-interface Group {
-  id: number;
-  name: string;
-  color: string;
 }
 
 interface Page {
@@ -438,7 +433,7 @@ export default function InsightPage() {
       if (me.data.user) setUsername(me.data.user.username);
       if (!t.ok) setNotice({ tone: "err", text: t.data.error ?? "Không tải được token" });
       if (g.ok) {
-        setGroups(g.data.groups);
+        setGroups(orderGroups(g.data.groups));
         setAssignments(g.data.assignments);
       }
       const lists: Record<number, PageList> = {};
@@ -534,14 +529,20 @@ export default function InsightPage() {
   const effectiveFilter: Filter = typeof filter === "number" && !groupById.has(filter) && groups.length > 0 ? "all" : filter;
 
   const counts = useMemo(() => {
-    const byGroup: Record<number, number> = {};
+    const direct: Record<number, number> = {}; // pages right in the group
+    const byGroup: Record<number, number> = {}; // … plus those of its child groups
     let none = 0;
     for (const p of pages) {
-      const gid = assignments[p.id];
-      if (gid && groupById.has(gid)) byGroup[gid] = (byGroup[gid] ?? 0) + 1;
-      else none++;
+      const g = groupById.get(assignments[p.id]);
+      if (!g) {
+        none++;
+        continue;
+      }
+      direct[g.id] = (direct[g.id] ?? 0) + 1;
+      const parent = parentIdOf(g, groupById);
+      for (const id of parent === null ? [g.id] : [g.id, parent]) byGroup[id] = (byGroup[id] ?? 0) + 1;
     }
-    return { byGroup, none };
+    return { direct, byGroup, none };
   }, [pages, assignments, groupById]);
 
   const visiblePages = useMemo(() => {
@@ -550,7 +551,7 @@ export default function InsightPage() {
       const gid = assignments[p.id];
       const inGroup = gid !== undefined && groupById.has(gid);
       if (effectiveFilter === "none" && inGroup) return false;
-      if (typeof effectiveFilter === "number" && gid !== effectiveFilter) return false;
+      if (typeof effectiveFilter === "number" && !isInGroup(gid, effectiveFilter, groupById)) return false;
       return !term || p.name.toLowerCase().includes(term) || p.id.includes(term);
     });
   }, [pages, assignments, groupById, effectiveFilter, search]);
@@ -597,30 +598,31 @@ export default function InsightPage() {
   }
 
   // --- groups ---------------------------------------------------------------
-  async function createGroup(name: string, color: string): Promise<Group | null> {
-    const r = await api<{ group: Group }>("/api/insight/groups", { method: "POST", body: { name, color } });
+  async function createGroup(name: string, color: string, parentId: number | null = null): Promise<Group | null> {
+    const r = await api<{ group: Group }>("/api/insight/groups", { method: "POST", body: { name, color, parentId } });
     if (!r.ok) {
       setNotice({ tone: "err", text: r.data.error ?? "Không tạo được nhóm" });
       return null;
     }
-    const next = [...groupsRef.current, r.data.group].sort((a, b) => a.name.localeCompare(b.name, "vi"));
+    const next = orderGroups([...groupsRef.current, r.data.group]);
     groupsRef.current = next;
     setGroups(next);
     return r.data.group;
   }
 
-  async function updateGroup(id: number, patch: { name?: string; color?: string }) {
+  async function updateGroup(id: number, patch: { name?: string; color?: string; parentId?: number | null }) {
     const r = await api<{ group: Group }>(`/api/insight/groups/${id}`, { method: "PATCH", body: patch });
     if (!r.ok) return setNotice({ tone: "err", text: r.data.error ?? "Không sửa được nhóm" });
-    setGroups((prev) => prev.map((g) => (g.id === id ? r.data.group : g)));
+    setGroups((prev) => orderGroups(prev.map((g) => (g.id === id ? r.data.group : g))));
   }
 
   async function deleteGroup(g: Group) {
-    const n = counts.byGroup[g.id] ?? 0;
-    if (!(await confirmDialog({ message: `Xóa nhóm “${g.name}”?${n ? ` ${n} Trang trong nhóm sẽ về “Chưa phân nhóm”.` : ""}`, confirmLabel: "Xoá", danger: true }))) return;
+    const n = counts.direct[g.id] ?? 0;
+    const kids = groups.filter((x) => x.parentId === g.id).length;
+    if (!(await confirmDialog({ message: `Xóa nhóm “${g.name}”?${n ? ` ${n} Trang trong nhóm sẽ về “Chưa phân nhóm”.` : ""}${kids ? ` ${kids} nhóm con được giữ lại và trở thành nhóm ngoài.` : ""}`, confirmLabel: "Xoá", danger: true }))) return;
     const r = await api(`/api/insight/groups/${g.id}`, { method: "DELETE" });
     if (!r.ok) return setNotice({ tone: "err", text: r.data.error ?? "Không xóa được nhóm" });
-    setGroups((prev) => prev.filter((x) => x.id !== g.id));
+    setGroups((prev) => orderGroups(prev.filter((x) => x.id !== g.id).map((x) => (x.parentId === g.id ? { ...x, parentId: null } : x))));
     setAssignments((prev) => Object.fromEntries(Object.entries(prev).filter(([, gid]) => gid !== g.id)));
     if (filter === g.id) chooseFilter("all");
   }
@@ -643,7 +645,7 @@ export default function InsightPage() {
       return;
     }
     const g = groupId === null ? null : groupsRef.current.find((x) => x.id === groupId);
-    setNotice({ tone: "ok", text: `Đã chuyển ${pageIds.length} Trang vào ${g ? `nhóm “${g.name}”` : "“Chưa phân nhóm”"}.` });
+    setNotice({ tone: "ok", text: `Đã chuyển ${pageIds.length} Trang vào ${g ? `nhóm “${groupLabel(g, new Map(groupsRef.current.map((x) => [x.id, x])))}”` : "“Chưa phân nhóm”"}.` });
   }
 
   // --- aggregates for the chosen range ---------------------------------------
@@ -705,7 +707,7 @@ export default function InsightPage() {
         case "name":
           return x.page.name;
         case "group":
-          return x.group?.name ?? null;
+          return x.group ? groupLabel(x.group, groupById) : null;
         case "reach":
           return x.reach;
         case "change":
@@ -758,7 +760,7 @@ export default function InsightPage() {
       [
         x.page.name,
         x.page.id,
-        x.group?.name ?? "",
+        x.group ? groupLabel(x.group, groupById) : "",
         x.reach,
         x.r?.prev ?? null,
         x.change == null ? null : x.change.toFixed(1),
@@ -789,7 +791,7 @@ export default function InsightPage() {
   const groupStats = useMemo(() => {
     const out: Record<number, GroupStat> = {};
     for (const g of groups) {
-      const ids = pages.filter((p) => assignments[p.id] === g.id).map((p) => p.id);
+      const ids = pages.filter((p) => isInGroup(assignments[p.id], g.id, groupById)).map((p) => p.id);
       const acc = { r7: 0, p7: 0, r28: 0, p28: 0, n: 0 };
       for (const id of ids) {
         const st = rows[id];
@@ -809,10 +811,14 @@ export default function InsightPage() {
       out[g.id] = { reach7: acc.r7, change7: pct(acc.r7, acc.p7), reach28: acc.r28, change28: pct(acc.r28, acc.p28), pagesWithData: acc.n };
     }
     return out;
-  }, [groups, pages, assignments, rows]);
+  }, [groups, pages, assignments, rows, groupById]);
 
   const filterName =
-    effectiveFilter === "all" ? "Tất cả" : effectiveFilter === "none" ? "Chưa phân nhóm" : groupById.get(effectiveFilter)?.name ?? "Nhóm";
+    effectiveFilter === "all" ? "Tất cả" : effectiveFilter === "none" ? "Chưa phân nhóm" : groupById.has(effectiveFilter) ? groupLabel(groupById.get(effectiveFilter)!, groupById) : "Nhóm";
+  // The parent whose child groups are offered under the filter row.
+  const activeGroup = typeof effectiveFilter === "number" ? groupById.get(effectiveFilter) : undefined;
+  const activeRootId = activeGroup ? parentIdOf(activeGroup, groupById) ?? activeGroup.id : null;
+  const activeChildren = groups.filter((g) => parentIdOf(g, groupById) === activeRootId && activeRootId !== null);
   const rangeDays = range === "7d" ? 7 : 28;
 
   // --- render ---------------------------------------------------------------
@@ -940,12 +946,12 @@ export default function InsightPage() {
                 Nhóm
               </span>
               <FilterChip active={effectiveFilter === "all"} onClick={() => chooseFilter("all")} label={`Tất cả (${pages.length})`} />
-              {groups.map((g) => (
+              {groups.filter((g) => parentIdOf(g, groupById) === null).map((g) => (
                 <FilterChip
                   key={g.id}
-                  active={effectiveFilter === g.id}
+                  active={activeRootId === g.id}
                   onClick={() => chooseFilter(g.id)}
-                  label={`${g.name} (${counts.byGroup[g.id] ?? 0})`}
+                  label={`${g.name} (${counts.byGroup[g.id] ?? 0})${groups.some((c) => c.parentId === g.id) ? " ▾" : ""}`}
                   color={g.color}
                 />
               ))}
@@ -959,6 +965,17 @@ export default function InsightPage() {
                 {showGroups ? "Đóng quản lý nhóm" : "Quản lý nhóm"}
               </button>
             </div>
+            {activeRootId !== null && activeChildren.length > 0 && (
+              <div className="insight-subgroups" role="group" aria-label="Nhóm con">
+                <span className="section-label" style={{ marginRight: 4 }}>
+                  Nhóm con
+                </span>
+                <FilterChip active={effectiveFilter === activeRootId} onClick={() => chooseFilter(activeRootId)} label={`Tất cả (${counts.byGroup[activeRootId] ?? 0})`} />
+                {activeChildren.map((g) => (
+                  <FilterChip key={g.id} active={effectiveFilter === g.id} onClick={() => chooseFilter(g.id)} label={`${g.name} (${counts.byGroup[g.id] ?? 0})`} color={g.color} />
+                ))}
+              </div>
+            )}
             {showGroups && (
               <GroupManager groups={groups} counts={counts.byGroup} pages={pages} assignments={assignments} stats={groupStats} onCreate={createGroup} onUpdate={updateGroup} onDelete={deleteGroup} onAssign={assign} />
             )}
@@ -1263,7 +1280,7 @@ export default function InsightPage() {
       )}
       {pickerGroupId !== null && groupById.has(pickerGroupId) && (
         <PagePicker
-          title={`Thêm Trang vào nhóm “${groupById.get(pickerGroupId)!.name}”`}
+          title={`Thêm Trang vào nhóm “${groupLabel(groupById.get(pickerGroupId)!, groupById)}”`}
           pages={pages}
           groups={groups}
           assignments={assignments}
@@ -1307,6 +1324,7 @@ function GroupSelect({
   placeholder?: string;
   compact?: boolean;
 }) {
+  const groupById = new Map(groups.map((g) => [g.id, g]));
   return (
     <select
       className="input"
@@ -1327,9 +1345,9 @@ function GroupSelect({
     >
       {value === undefined && <option value="">{placeholder ?? "Chọn nhóm…"}</option>}
       <option value="none">Chưa phân nhóm</option>
-      {groups.map((g) => (
+      {orderGroups(groups).map((g) => (
         <option key={g.id} value={g.id}>
-          {g.name}
+          {groupLabel(g, groupById)}
         </option>
       ))}
       <option value="new">+ Nhóm mới…</option>
@@ -1460,7 +1478,7 @@ function PagePicker({
                   {g && (
                     <span className="chip" title="Chọn Trang này sẽ chuyển nó sang nhóm mới" style={{ display: "inline-flex", gap: 5, alignItems: "center", flex: "none" }}>
                       <span style={{ width: 7, height: 7, borderRadius: "50%", background: g.color }} />
-                      {g.name}
+                      {groupLabel(g, groupById)}
                     </span>
                   )}
                 </label>
@@ -1549,24 +1567,33 @@ function GroupManager({
   pages: Page[];
   assignments: Record<string, number>;
   stats: Record<number, GroupStat>;
-  onCreate: (name: string, color: string) => Promise<Group | null>;
-  onUpdate: (id: number, patch: { name?: string; color?: string }) => void;
+  onCreate: (name: string, color: string, parentId?: number | null) => Promise<Group | null>;
+  onUpdate: (id: number, patch: { name?: string; color?: string; parentId?: number | null }) => void;
   onDelete: (g: Group) => void;
   onAssign: (pageIds: string[], groupId: number | null) => Promise<void>;
 }) {
   const [name, setName] = useState("");
   const [color, setColor] = useState(GROUP_COLORS[groups.length % GROUP_COLORS.length]);
+  const [parentId, setParentId] = useState<number | null>(null); // parent of the group being created
   const [busy, setBusy] = useState(false);
   const [newPages, setNewPages] = useState<string[]>([]); // pages for the group being created
   const [picker, setPicker] = useState<"new" | number | null>(null); // "new" or group id
   const [openGroup, setOpenGroup] = useState<number | null>(null); // group whose members are listed
   const pageById = new Map(pages.map((p) => [p.id, p]));
+  const groupById = new Map(groups.map((g) => [g.id, g]));
+  const roots = groups.filter((g) => parentIdOf(g, groupById) === null);
+  const newParent = roots.some((g) => g.id === parentId) ? parentId : null; // may have been deleted or moved
+
+  async function createChild(parent: Group) {
+    const childName = (await promptDialog({ title: `Tạo nhóm con trong “${parent.name}”`, label: "Tên nhóm con", placeholder: "Ví dụ: Trang US", confirmLabel: "Tạo nhóm con" }))?.trim();
+    if (childName) await onCreate(childName, parent.color, parent.id);
+  }
   const pickerGroup = typeof picker === "number" ? groups.find((g) => g.id === picker) : null;
 
   async function create() {
     if (!name.trim() || busy) return;
     setBusy(true);
-    const g = await onCreate(name.trim(), color);
+    const g = await onCreate(name.trim(), color, newParent);
     if (g && newPages.length) await onAssign(newPages, g.id);
     setBusy(false);
     if (g) {
@@ -1600,6 +1627,20 @@ function GroupManager({
           aria-label="Màu nhóm"
           style={{ width: 34, height: 30, border: 0, background: "transparent", padding: 0 }}
         />
+        <select
+          className="input"
+          aria-label="Nhóm mẹ của nhóm mới"
+          value={newParent ?? ""}
+          onChange={(e) => setParentId(e.target.value ? Number(e.target.value) : null)}
+          style={{ padding: "4px 28px 4px 8px", fontSize: 12, width: "auto", maxWidth: 220 }}
+        >
+          <option value="">Không có nhóm mẹ</option>
+          {roots.map((g) => (
+            <option key={g.id} value={g.id}>
+              Trong nhóm: {g.name}
+            </option>
+          ))}
+        </select>
         <button type="button" className="btn" style={smallBtn} onClick={() => setPicker("new")}>
           {newPages.length ? `Đã chọn ${newPages.length} Trang` : "Chọn Trang"}
         </button>
@@ -1610,17 +1651,19 @@ function GroupManager({
 
       {groups.length > 0 && (
         <div style={{ marginTop: 12, display: "grid", gap: 6 }}>
-          {groups.map((g) => {
+          {orderGroups(groups).map((g) => {
+            const parent = parentIdOf(g, groupById);
+            const hasChildren = groups.some((x) => x.parentId === g.id);
             const n = counts[g.id] ?? 0;
             const members = openGroup === g.id
               ? Object.entries(assignments)
-                  .filter(([, gid]) => gid === g.id)
+                  .filter(([, gid]) => isInGroup(gid, g.id, groupById))
                   .map(([pid]) => pageById.get(pid))
                   .filter((p): p is Page => !!p)
                   .sort((a, b) => a.name.localeCompare(b.name, "vi"))
               : [];
             return (
-              <div key={g.id} className="insight-group-row">
+              <div key={g.id} className={`insight-group-row${parent === null ? "" : " child"}`}>
                 <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                   <input
                     type="color"
@@ -1656,6 +1699,27 @@ function GroupManager({
                   <button className="btn btn-primary" style={{ padding: "3px 8px", fontSize: 11 }} onClick={() => setPicker(g.id)}>
                     <Plus size={14} aria-hidden="true" /> Thêm Trang
                   </button>
+                  {parent === null && (
+                    <button className="btn" style={{ padding: "3px 8px", fontSize: 11 }} onClick={() => void createChild(g)}>
+                      <Plus size={14} aria-hidden="true" /> Nhóm con
+                    </button>
+                  )}
+                  <select
+                    className="input"
+                    aria-label={`Nhóm mẹ của ${g.name}`}
+                    value={parent ?? ""}
+                    disabled={hasChildren}
+                    title={hasChildren ? "Nhóm đang có nhóm con nên không thể chuyển vào nhóm khác" : "Chuyển vào nhóm mẹ"}
+                    onChange={(e) => onUpdate(g.id, { parentId: e.target.value ? Number(e.target.value) : null })}
+                    style={{ padding: "3px 6px", fontSize: 11, width: 150 }}
+                  >
+                    <option value="">Không có nhóm mẹ</option>
+                    {roots.filter((r) => r.id !== g.id).map((r) => (
+                      <option key={r.id} value={r.id}>
+                        Trong nhóm: {r.name}
+                      </option>
+                    ))}
+                  </select>
                   <button className="btn btn-danger" style={{ padding: "3px 8px", fontSize: 12 }} onClick={() => onDelete(g)}>
                     Xóa
                   </button>
@@ -1668,6 +1732,7 @@ function GroupManager({
                         <span className="insight-ellipsis" style={{ flex: 1, maxWidth: "100%", fontSize: 12 }} title={p.name}>
                           {p.name}
                         </span>
+                        {assignments[p.id] !== g.id && <span className="chip">{groupById.get(assignments[p.id])?.name}</span>}
                         <button className="btn" style={{ padding: "2px 8px", fontSize: 12 }} onClick={() => onAssign([p.id], null)}>
                           Bỏ khỏi nhóm
                         </button>
@@ -1695,7 +1760,7 @@ function GroupManager({
       )}
       {pickerGroup && (
         <PagePicker
-          title={`Thêm Trang vào nhóm “${pickerGroup.name}”`}
+          title={`Thêm Trang vào nhóm “${groupLabel(pickerGroup, groupById)}”`}
           pages={pages}
           groups={groups}
           assignments={assignments}

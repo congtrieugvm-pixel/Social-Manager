@@ -144,7 +144,9 @@ trực tiếp từ Graph bằng các token dán vào Insight.
   Dán lại token của cùng tài khoản/Trang → cập nhật, không nhân đôi.
 - **Phân nhóm:** tạo/sửa/xóa nhóm có màu ("＋ / ✎ Nhóm"), gán Trang vào nhóm ngay trên dòng
   hoặc chọn nhiều Trang → "Chuyển vào nhóm…" (có "＋ Nhóm mới…"). Một Trang thuộc một nhóm
-  (bảng `insight_page_groups`, `insight_page_assignments` — migration `0005`). Lọc theo nhóm
+  (bảng `insight_page_groups`, `insight_page_assignments` — migration `0005`). Nhóm có thể có
+  **nhóm con** (`parent_id`, migration `0032`, tối đa 2 cấp): xem/lọc nhóm mẹ gồm cả Trang của nhóm con;
+  xóa nhóm mẹ → nhóm con thành nhóm ngoài. Lọc theo nhóm
   + "Chưa phân nhóm"; xóa nhóm → Trang về "Chưa phân nhóm".
 - Kỳ **Hôm nay | 7 ngày | 28 ngày** và nhóm đang lọc được nhớ theo user
   (localStorage `rmf_insight_<user>`). Ô tổng, biểu đồ cột theo ngày, bảng sắp xếp được
@@ -156,9 +158,9 @@ trực tiếp từ Graph bằng các token dán vào Insight.
 |---|---|
 | `GET / POST /api/insight/tokens` | danh sách token (không có token gốc) / thêm `{ token, label? }` |
 | `PATCH / DELETE /api/insight/tokens/:id` | đổi tên / xóa token |
-| `GET /api/insight/tokens/:id/pages` | Trang token đọc được (classic + Business Manager) |
-| `GET / POST /api/insight/groups` | nhóm + `assignments { pageId: groupId }` / tạo nhóm `{ name, color }` |
-| `PATCH / DELETE /api/insight/groups/:id` | sửa / xóa nhóm |
+| `GET /api/insight/tokens/:id/pages` | Reload token: Trang đọc được (classic + Business Manager) + `added`, `removed`, `fetchedAt` |
+| `GET / POST /api/insight/groups` | nhóm + `assignments { pageId: groupId }` / tạo nhóm `{ name, color, parentId? }` |
+| `PATCH / DELETE /api/insight/groups/:id` | sửa `{ name?, color?, parentId? }` / xóa nhóm |
 | `POST /api/insight/assign` | `{ pageIds[], groupId \| null }` gán / bỏ nhóm |
 | `GET /api/insight/reach?pageId=&tokens=1,2` | `{ metric, via, ranges: { today, 7d, 28d }, unsupported?, reason? }` — mỗi kỳ `{ reach, prev, daily[], todayPending? }`; 429 `{ cooling: true }` khi mọi token đang bị giới hạn |
 

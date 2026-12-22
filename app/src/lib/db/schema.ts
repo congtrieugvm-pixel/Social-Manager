@@ -230,6 +230,7 @@ export const insightPageGroups = sqliteTable("insight_page_groups", {
   ownerUserId: integer("owner_user_id").references(() => appUsers.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
   color: text("color").notNull().default("#5e6ad2"),
+  parentId: integer("parent_id"), // null = top-level; two levels at most
   sortOrder: integer("sort_order").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp" })
     .notNull()

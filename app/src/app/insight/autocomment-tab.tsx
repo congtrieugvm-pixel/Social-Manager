@@ -1,5 +1,6 @@
 "use client";
 
+import { groupLabel, isInGroup, orderGroups, type PageGroup as Group } from "@/lib/page-groups";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { encodeBodyHeader } from "@/lib/req-body";
 import { confirmDialog } from "@/app/_components/notify";
@@ -15,12 +16,6 @@ interface Page {
   id: string;
   name: string;
   tokenIds: number[];
-}
-
-interface Group {
-  id: number;
-  name: string;
-  color: string;
 }
 
 interface Rule {
@@ -119,9 +114,9 @@ export function AutoCommentTab({ pages, groups, assignments }: { pages: Page[]; 
   const targetName = (r: Pick<Rule, "targetType" | "targetId">) =>
     r.targetType === "page"
       ? pageById.get(r.targetId)?.name ?? `Trang ${r.targetId}`
-      : groupById.get(Number(r.targetId))?.name ?? `Nhóm #${r.targetId}`;
+      : groupById.has(Number(r.targetId)) ? groupLabel(groupById.get(Number(r.targetId))!, groupById) : `Nhóm #${r.targetId}`;
   const pagesOfRule = (r: Rule) =>
-    r.targetType === "page" ? 1 : Object.entries(assignments).filter(([, g]) => String(g) === r.targetId).length;
+    r.targetType === "page" ? 1 : Object.entries(assignments).filter(([, g]) => isInGroup(g, Number(r.targetId), groupById)).length;
 
   async function toggle(r: Rule) {
     // Flip at once; the reload brings the new activeSince (or undoes on error).
@@ -309,6 +304,7 @@ function RuleForm({
   onCancel: () => void;
   onSaved: () => void;
 }) {
+  const groupById = new Map(groups.map((g) => [g.id, g]));
   const [targetType, setTargetType] = useState<"page" | "group">(rule?.targetType ?? (groups.length ? "group" : "page"));
   const [targetId, setTargetId] = useState(rule?.targetId ?? "");
   const [pageSearch, setPageSearch] = useState("");
@@ -367,9 +363,9 @@ function RuleForm({
         {targetType === "group" ? (
           <select className="input" aria-label="Nhóm Trang" value={targetId} onChange={(e) => setTargetId(e.target.value)} style={{ flex: "1 1 220px" }}>
             <option value="">— Chọn nhóm —</option>
-            {groups.map((g) => (
+            {orderGroups(groups).map((g) => (
               <option key={g.id} value={String(g.id)}>
-                {g.name}
+                {groupLabel(g, groupById)}
               </option>
             ))}
           </select>

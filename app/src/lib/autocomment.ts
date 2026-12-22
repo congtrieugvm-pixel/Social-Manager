@@ -3,7 +3,7 @@
 //
 // Run every 5 minutes by the cron Worker (workers/cron → /api/cron/autocomment)
 // and on demand ("Chạy ngay"). One run, per owner:
-//   rules → target pages (a page rule wins over a group rule)
+//   rules → target pages (a page rule wins over a group rule, a child group's over its parent's)
 //   → new posts of up to 50 pages in ONE Graph Batch call (published_posts since …)
 //   → skip posts already in fb_comment_log
 //   → POST /{post-id}/comments with the page token (withPageToken: rotation,
@@ -106,20 +106,34 @@ export async function runAutoComment(opts: { ownerId?: number; maxComments?: num
     sum.owners++;
     try {
       // Target pages → the rule that applies (page rule first, then oldest group rule).
-      const groupIds = ownerRules.filter((r) => r.targetType === "group").map((r) => Number(r.targetId));
-      const assigns = groupIds.length
+      // A rule on a parent group also covers its child groups; a child's own rule wins.
+      const ruleGroups = new Set(ownerRules.filter((r) => r.targetType === "group").map((r) => Number(r.targetId)));
+      const groupRows = ruleGroups.size
         ? await db
+            .select({ id: insightPageGroups.id, parentId: insightPageGroups.parentId })
+            .from(insightPageGroups)
+            .where(eq(insightPageGroups.ownerUserId, ownerId))
+        : [];
+      const parentOf = new Map(groupRows.map((g) => [g.id, g.parentId]));
+      const groupIds = groupRows.filter((g) => ruleGroups.has(g.id) || (g.parentId !== null && ruleGroups.has(g.parentId))).map((g) => g.id);
+      const assigns: Array<typeof insightPageAssignments.$inferSelect> = [];
+      for (let i = 0; i < groupIds.length; i += IN_CHUNK) {
+        assigns.push(
+          ...(await db
             .select()
             .from(insightPageAssignments)
-            .where(and(eq(insightPageAssignments.ownerUserId, ownerId), inArray(insightPageAssignments.groupId, groupIds.slice(0, IN_CHUNK))))
-        : [];
+            .where(and(eq(insightPageAssignments.ownerUserId, ownerId), inArray(insightPageAssignments.groupId, groupIds.slice(i, i + IN_CHUNK))))),
+        );
+      }
       const ruleOf = new Map<string, (typeof ownerRules)[number]>();
       for (const r of [...ownerRules].sort((a, b) => a.id - b.id)) {
         if (r.targetType === "page" && !ruleOf.has(r.targetId)) ruleOf.set(r.targetId, r);
       }
-      for (const r of [...ownerRules].sort((a, b) => a.id - b.id)) {
-        if (r.targetType !== "group") continue;
-        for (const a of assigns) if (String(a.groupId) === r.targetId && !ruleOf.has(a.pageId)) ruleOf.set(a.pageId, r);
+      const groupRules = ownerRules.filter((r) => r.targetType === "group").sort((a, b) => a.id - b.id);
+      for (const groupOf of [(id: number) => id, (id: number) => parentOf.get(id) ?? null]) {
+        for (const r of groupRules) {
+          for (const a of assigns) if (String(groupOf(a.groupId)) === r.targetId && !ruleOf.has(a.pageId)) ruleOf.set(a.pageId, r);
+        }
       }
       let pageIds = [...ruleOf.keys()].filter((p) => parseComments(ruleOf.get(p)!.comments).length > 0);
       // More pages than one batch holds: rotate so each gets checked in turn.

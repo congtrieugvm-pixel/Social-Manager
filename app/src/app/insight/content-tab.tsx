@@ -1,5 +1,6 @@
 "use client";
 
+import { groupLabel, isInGroup, orderGroups, type PageGroup as Group } from "@/lib/page-groups";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { encodeBodyHeader } from "@/lib/req-body";
 import { Check, ChevronDown, ExternalLink, FileText, RefreshCw, Search } from "lucide-react";
@@ -15,12 +16,6 @@ interface Page {
   id: string;
   name: string;
   tokenIds: number[];
-}
-
-interface Group {
-  id: number;
-  name: string;
-  color: string;
 }
 
 interface Post {
@@ -287,7 +282,7 @@ export function ContentTab({
   const pageById = useMemo(() => new Map(pages.map((p) => [p.id, p])), [pages]);
   const groupOfPage = (pid: string) => (assignments[pid] && groupById.has(assignments[pid]) ? assignments[pid] : null);
   const inGroup = (pid: string, g: "all" | "none" | number) =>
-    g === "all" ? true : g === "none" ? groupOfPage(pid) === null : groupOfPage(pid) === g;
+    g === "all" ? true : g === "none" ? groupOfPage(pid) === null : isInGroup(assignments[pid], g, groupById);
 
   const nowMs = Date.now();
   const curFrom = nowMs - period * 86_400_000;
@@ -328,7 +323,7 @@ export function ContentTab({
   const change = pct(cur.avgReach, prev.avgReach);
 
   const groupRows = [
-    ...groups.map((g) => ({ key: String(g.id), name: g.name, color: g.color, ids: pages.filter((p) => groupOfPage(p.id) === g.id).map((p) => p.id) })),
+    ...orderGroups(groups).map((g) => ({ key: String(g.id), name: groupLabel(g, groupById), color: g.color, ids: pages.filter((p) => inGroup(p.id, g.id)).map((p) => p.id) })),
     { key: "none", name: "Chưa phân nhóm", color: "var(--dim)", ids: pages.filter((p) => groupOfPage(p.id) === null).map((p) => p.id) },
   ]
     .filter((r) => r.ids.length > 0)
@@ -454,9 +449,9 @@ export function ContentTab({
           style={{ padding: "4px 28px 4px 8px", fontSize: 12, width: "auto", maxWidth: 240 }}
         >
           <option value="all">Tất cả nhóm ({pages.length} Trang)</option>
-          {groups.map((g) => (
+          {orderGroups(groups).map((g) => (
             <option key={g.id} value={g.id}>
-              {g.name}
+              {groupLabel(g, groupById)}
             </option>
           ))}
           <option value="none">Chưa phân nhóm</option>

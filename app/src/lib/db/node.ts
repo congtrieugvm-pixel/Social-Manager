@@ -184,8 +184,6 @@ export function initNodeDb(): BetterSQLite3Database<typeof schema> {
       sort_order INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL DEFAULT (unixepoch())
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS insight_page_groups_owner_name
-      ON insight_page_groups(owner_user_id, name);
     CREATE TABLE IF NOT EXISTS insight_page_assignments (
       owner_user_id INTEGER NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
       page_id TEXT NOT NULL,
@@ -302,6 +300,13 @@ export function initNodeDb(): BetterSQLite3Database<typeof schema> {
   }
   ensureColumn("fb_comment_rules", "backfill_days", "backfill_days INTEGER NOT NULL DEFAULT 0");
   ensureColumn("fb_comment_rules", "gap_minutes", "gap_minutes INTEGER NOT NULL DEFAULT 0");
+  // Child page groups (mirrors D1 migration 0032).
+  ensureColumn("insight_page_groups", "parent_id", "parent_id INTEGER");
+  sqlite.exec(`
+    DROP INDEX IF EXISTS insight_page_groups_owner_name;
+    CREATE UNIQUE INDEX IF NOT EXISTS insight_page_groups_owner_parent_name
+      ON insight_page_groups(owner_user_id, COALESCE(parent_id, 0), name);
+  `);
   ensureColumn("accounts", "group_id", "group_id INTEGER REFERENCES groups(id) ON DELETE SET NULL");
   ensureColumn("accounts", "status_id", "status_id INTEGER REFERENCES statuses(id) ON DELETE SET NULL");
   ensureColumn("accounts", "country_id", "country_id INTEGER REFERENCES countries(id) ON DELETE SET NULL");

@@ -11,7 +11,7 @@ export function errorResponse(e: unknown) {
     return NextResponse.json({ error: e.message }, { status: 400 });
   }
   const msg = e instanceof Error ? e.message : String(e);
-  if (/UNIQUE constraint/i.test(msg)) {
+  if (/UNIQUE constraint/i.test(`${msg} ${(e as { cause?: unknown })?.cause ?? ""}`)) {
     return NextResponse.json({ error: "Tên nhóm đã tồn tại" }, { status: 409 });
   }
   console.error("[insight]", e);

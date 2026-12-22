@@ -1,5 +1,6 @@
 "use client";
 
+import { groupLabel, isInGroup, orderGroups, type PageGroup as Group } from "@/lib/page-groups";
 import { useMemo, useRef, useState } from "react";
 import { CalendarClock, CheckCircle2, ExternalLink, Image as ImageIcon, Link2, Loader2, Send, Upload, Video, X, XCircle } from "lucide-react";
 import { confirmDialog, notify } from "@/app/_components/notify";
@@ -10,7 +11,6 @@ import { uploadImage, type UploadedImage } from "@/lib/image-upload";
 // without permission is skipped). Sent once per Page — an unclear failure is shown, not retried.
 
 interface Page { id: string; name: string; tokenIds: number[] }
-interface Group { id: number; name: string; color: string }
 interface Token { id: number; label: string }
 type Result = { ok: true; postId: string; via: string; scheduled: boolean } | { ok: false; error: string };
 
@@ -37,13 +37,14 @@ export function PublishTab({ pages, groups, assignments, tokens }: { pages: Page
 
   const tokenName = useMemo(() => new Map(tokens.map((t) => [t.id, t.label])), [tokens]);
   const pageById = useMemo(() => new Map(pages.map((p) => [p.id, p])), [pages]);
+  const groupById = useMemo(() => new Map(groups.map((g) => [g.id, g])), [groups]);
   const shown = useMemo(() => {
     const term = filter.trim().toLowerCase();
     return pages
-      .filter((p) => group === "all" || (group === "none" ? !assignments[p.id] : assignments[p.id] === group))
+      .filter((p) => group === "all" || (group === "none" ? !assignments[p.id] : isInGroup(assignments[p.id], group, groupById)))
       .filter((p) => !term || p.name.toLowerCase().includes(term) || p.id.includes(term))
       .sort((a, b) => a.name.localeCompare(b.name, "vi"));
-  }, [pages, group, filter, assignments]);
+  }, [pages, group, filter, assignments, groupById]);
   const allShownPicked = shown.length > 0 && shown.every((p) => picked.has(p.id));
   const toggle = (id: string) => setPicked((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const toggleShown = () => setPicked((s) => { const n = new Set(s); for (const p of shown) { if (allShownPicked) n.delete(p.id); else n.add(p.id); } return n; });
@@ -209,7 +210,7 @@ export function PublishTab({ pages, groups, assignments, tokens }: { pages: Page
           <select className="input" value={String(group)} onChange={(e) => setGroup(e.target.value === "all" || e.target.value === "none" ? e.target.value : Number(e.target.value))} style={{ width: "auto", fontSize: 12 }} aria-label="Lọc theo nhóm Trang">
             <option value="all">Tất cả nhóm</option>
             <option value="none">Chưa có nhóm</option>
-            {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+            {orderGroups(groups).map((g) => <option key={g.id} value={g.id}>{groupLabel(g, groupById)}</option>)}
           </select>
           <input className="input" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Lọc Trang…" style={{ flex: "1 1 120px", fontSize: 12 }} />
           <button className="btn" style={{ fontSize: 12, padding: "3px 10px" }} onClick={toggleShown} disabled={!shown.length}>{allShownPicked ? "Bỏ chọn" : "Chọn hết"} ({shown.length})</button>

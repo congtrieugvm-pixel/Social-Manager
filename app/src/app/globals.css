@@ -1205,6 +1205,20 @@ input[type="checkbox"] {
   border-top: 1px solid var(--line);
   padding-top: 6px;
 }
+.insight-group-row.child {
+  margin-left: 14px;
+  padding-left: 14px;
+  border-left: 2px solid var(--line-strong);
+}
+.insight-subgroups {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 8px;
+  padding-left: 12px;
+  border-left: 2px solid var(--line-strong);
+}
 
 /* Insight · Kiếm tiền — Meta waitlist checklist */
 

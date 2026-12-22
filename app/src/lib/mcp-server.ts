@@ -13,6 +13,7 @@ import { AGENT_RELEASE, agentOutdated } from "@/lib/agent-release";
 import { insightPageAssignments, insightPageGroups, insightTokens } from "@/lib/db/schema";
 import { loadSnapshots } from "@/lib/insight-snapshots";
 import { loadCandidates } from "@/lib/insight-tokens";
+import { groupLabel } from "@/lib/page-groups";
 import { callsPerPage, checkPost, publishToPage } from "@/lib/page-publish";
 import { callWebApi, listWebApi } from "@/lib/mcp-api";
 import { createUploadLink, imageUrlsFor, listImages } from "@/lib/media-store";
@@ -269,17 +270,18 @@ export const TOOLS: Tool[] = [
   {
     name: "list_facebook_pages", title: "Facebook Page",
     description: "Các Facebook Page người dùng quản lý qua token đã lưu (trang Insight): id, tên, nhóm Trang, token quản lý. Danh sách theo lần đọc gần nhất trên web.",
-    inputSchema: obj({ search: { type: "string", description: "Một phần tên Trang" }, group: { type: "string", description: "Tên nhóm Trang" } }),
+    inputSchema: obj({ search: { type: "string", description: "Một phần tên Trang" }, group: { type: "string", description: "Tên nhóm Trang; nhóm mẹ gồm cả Trang của nhóm con" } }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async (owner, a) => {
       const [snaps, tokens, groupRows, assigned] = await Promise.all([
         loadSnapshots(owner, "pages"),
         db.select({ id: insightTokens.id, label: insightTokens.label, fbName: insightTokens.fbName }).from(insightTokens).where(eq(insightTokens.ownerUserId, owner)),
-        db.select({ id: insightPageGroups.id, name: insightPageGroups.name }).from(insightPageGroups).where(eq(insightPageGroups.ownerUserId, owner)),
+        db.select({ id: insightPageGroups.id, name: insightPageGroups.name, parentId: insightPageGroups.parentId }).from(insightPageGroups).where(eq(insightPageGroups.ownerUserId, owner)),
         db.select({ pageId: insightPageAssignments.pageId, groupId: insightPageAssignments.groupId }).from(insightPageAssignments).where(eq(insightPageAssignments.ownerUserId, owner)),
       ]);
       const tokenName = new Map(tokens.map((t) => [t.id, t.label?.trim() || t.fbName?.trim() || `Token #${t.id}`]));
-      const groupName = new Map(groupRows.map((g) => [g.id, g.name]));
+      const groupRow = new Map(groupRows.map((g) => [g.id, g]));
+      const groupName = new Map(groupRows.map((g) => [g.id, groupLabel(g, groupRow)]));
       const groupOf = new Map(assigned.map((x) => [x.pageId, groupName.get(x.groupId) ?? null]));
       const pages = new Map<string, { id: string; name: string; group: string | null; tokens: string[] }>();
       for (const [key, snap] of Object.entries(snaps)) {
@@ -293,7 +295,9 @@ export const TOOLS: Tool[] = [
       }
       const term = typeof a.search === "string" ? a.search.trim().toLowerCase() : "";
       const wantGroup = typeof a.group === "string" ? a.group.trim().toLowerCase() : "";
-      const list = [...pages.values()].filter((p) => (!term || p.name.toLowerCase().includes(term)) && (!wantGroup || (p.group ?? "").toLowerCase() === wantGroup));
+      // "Mẹ / Con", just "Con", or "Mẹ" (which includes its children).
+      const inWantedGroup = (g: string) => g === wantGroup || g.startsWith(`${wantGroup} / `) || g.endsWith(` / ${wantGroup}`);
+      const list = [...pages.values()].filter((p) => (!term || p.name.toLowerCase().includes(term)) && (!wantGroup || inWantedGroup((p.group ?? "").toLowerCase())));
       return { total: list.length, pages: list.sort((x, y) => x.name.localeCompare(y.name, "vi")) };
     },
   },
