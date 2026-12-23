@@ -11,6 +11,7 @@ app/.vercel/
 # ── Cloudflare / OpenNext ─────────────────────────────────────────
 app/.open-next/
 app/.wrangler/
+app/workers/*/.wrangler/
 app/.dev.vars
 app/cloudflare-env.d.ts
 
