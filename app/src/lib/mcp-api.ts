@@ -82,6 +82,9 @@ export const API_ROUTES: ApiRoute[] = [
   { area: "insight", path: "media", load: () => import("@/app/api/media/route"), methods: {
     GET: "Ảnh đã tải lên để đăng bài (48 giờ). Tải ảnh mới: tool create_image_upload_link",
     DELETE: "Xoá ảnh đã tải. query: id" } },
+  { area: "insight", path: "media/videos", load: () => import("@/app/api/media/videos/route"), methods: {
+    GET: "Video đã tải lên để đăng bài (48 giờ). Tải video mới: tool create_video_upload_link",
+    DELETE: "Xoá video đã tải, trả lại chỗ trong kho. query: id. KHÔNG kiểm tra Facebook đã lấy file chưa — video đã đăng/hẹn giờ thì dùng tool delete_uploaded_video kèm posts" } },
   { area: "insight", path: "insight/groups",load: () => import("@/app/api/insight/groups/route"), methods: { GET: "Nhóm Trang", POST: "Thêm nhóm Trang. body: {name, color?, parentId?} (parentId = id nhóm mẹ để tạo nhóm con; tối đa 2 cấp)" } },
   { area: "insight", path: "insight/groups/[id]", load: () => import("@/app/api/insight/groups/[id]/route"), methods: { PATCH: "Sửa nhóm Trang. body: {name?, color?, parentId?} (parentId null = đưa ra ngoài nhóm mẹ)", DELETE: "Xóa nhóm Trang (nhóm con được giữ lại, thành nhóm ngoài)" } },
   { area: "insight", path: "insight/assign", load: () => import("@/app/api/insight/assign/route"), methods: { POST: "Gán Trang vào nhóm. body: {pageIds, groupId (null = bỏ nhóm)}" } },

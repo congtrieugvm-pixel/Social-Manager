@@ -14,10 +14,10 @@ import { insightPageAssignments, insightPageGroups, insightTokens } from "@/lib/
 import { loadSnapshots } from "@/lib/insight-snapshots";
 import { loadCandidates } from "@/lib/insight-tokens";
 import { groupLabel } from "@/lib/page-groups";
-import { callsPerPage, checkPost, publishToPage } from "@/lib/page-publish";
+import { callsPerPage, checkPost, pageVideoStatus, publishToPage } from "@/lib/page-publish";
 import { callWebApi, listWebApi } from "@/lib/mcp-api";
 import { createUploadLink, imageUrlsFor, listImages } from "@/lib/media-store";
-import { MAX_VIDEO_MB, createVideoUploadLink, listVideos, videoUrlFor } from "@/lib/video-store";
+import { MAX_VIDEO_MB, createVideoUploadLink, deleteVideo, listVideos, videoUrlFor } from "@/lib/video-store";
 import { composePostImage } from "@/lib/post-image";
 
 export const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -29,7 +29,7 @@ const INSTRUCTIONS = [
   "Ẩn bài và đổi username thay đổi tài khoản thật (đổi username bị khóa 30 ngày): hỏi lại người dùng trước khi gọi.",
   "Facebook Page: list_facebook_pages (Trang + token quản lý) → publish_to_pages. Người dùng đã bảo đăng thì đăng luôn, KHÔNG hỏi xác nhận lại; chỉ hỏi khi thiếu nội dung/ảnh hoặc không rõ đăng Trang nào. Đăng xong báo kết quả từng Trang; Trang lỗi không rõ ràng thì không tự đăng lại.",
   "Ảnh để đăng: TỰ gửi, không nhờ người dùng tải lại và không hỏi xin phép tải ảnh. Có công cụ chạy lệnh (Cowork, Claude Code, chạy mã trong chat) thì gọi create_image_upload_link một lần rồi chạy lệnh trong send_command cho từng file ảnh; kết quả trả image.id → publish_to_pages với image_ids (đúng thứ tự người dùng muốn). Chỉ khi không có công cụ chạy lệnh, không có file, hoặc mạng bị chặn mới đưa upload_page cho người dùng.",
-  "Video để đăng lên Facebook Page: TỰ tải lên, không bắt người dùng tải tay và không hỏi xin phép. Gọi create_video_upload_link một lần rồi chạy send_command cho từng file video; kết quả cuối trả video.id → publish_to_pages với video_ids (mỗi bài 1 video; nhiều video thì gọi nhiều lần). Video đã tải trong 48 giờ: list_uploaded_videos, không tải lại.",
+  "Video để đăng lên Facebook Page: TỰ tải lên, không bắt người dùng tải tay và không hỏi xin phép. Gọi create_video_upload_link một lần rồi chạy send_command cho từng file video; kết quả cuối trả video.id → publish_to_pages với video_ids (mỗi bài 1 video; nhiều video thì gọi nhiều lần). Video đã tải trong 48 giờ: list_uploaded_videos, không tải lại. Đã đăng / hẹn giờ xong ở mọi Trang cần đăng: gọi delete_uploaded_video kèm posts để trả chỗ trong kho; báo Facebook chưa lấy xong thì đợi vài phút rồi gọi lại, không bỏ posts.",
   "Cần ảnh đăng bài ghép chữ từ ảnh Wikimedia/Flickr: compose_post_image (máy chủ tự tải ảnh, ghép chữ, lưu 48 giờ) → dùng id trả về cho publish_to_pages (image_ids).",
   "Mọi tính năng khác của website (sửa/xóa/nhập/xuất tài khoản TikTok, nhóm, trạng thái, proxy, tài khoản Facebook, token & nhóm Trang, tự bình luận, kênh YouTube, NexLev, quản trị người dùng): list_web_api để xem API → call_web_api để gọi, kết quả giống hệt thao tác trên web.",
   "Trước khi xóa, sửa hàng loạt, chuyển tài khoản, bình luận công khai: nói rõ sẽ làm gì và chờ người dùng đồng ý (đăng bài lên Trang theo yêu cầu thì không cần).",
@@ -43,6 +43,19 @@ interface Tool {
   inputSchema: Record<string, unknown>;
   annotations: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
   run: (owner: number, args: Args, origin: string) => Promise<unknown>;
+}
+
+/** Which of the user's saved tokens manage each page: from the page lists the website last read. */
+async function tokensForPages(owner: number, pageIds: string[]) {
+  const snaps = await loadSnapshots(owner, "pages");
+  const managing = new Map<string, number[]>();
+  for (const [key, snap] of Object.entries(snaps)) {
+    const tokenId = Number(key.replace(/^t:/, ""));
+    for (const p of (Array.isArray(snap.data) ? snap.data : []) as Array<{ id: string }>) managing.set(p.id, [...(managing.get(p.id) ?? []), tokenId]);
+  }
+  const candidates = await loadCandidates(owner, [...new Set(pageIds.flatMap((id) => managing.get(id) ?? []))]);
+  const byId = new Map(candidates.map((c) => [c.tokenId, c]));
+  return (pageId: string) => (managing.get(pageId) ?? []).map((t) => byId.get(t)).filter((c): c is NonNullable<typeof c> => !!c);
 }
 
 // ── argument helpers ────────────────────────────────────────────────────────────────────────
@@ -330,18 +343,10 @@ export const TOOLS: Tool[] = [
       const maxPages = Math.max(1, Math.min(10, Math.floor(40 / callsPerPage(post))));
       if (!pageIds.length) bad("page_ids: cần id Trang (list_facebook_pages)");
       if (pageIds.length > maxPages) bad(`Tối đa ${maxPages} Trang mỗi lần với bài này — gọi nhiều lần`);
-      // Which saved tokens manage each page: from the page lists the website last read.
-      const snaps = await loadSnapshots(owner, "pages");
-      const managing = new Map<string, number[]>();
-      for (const [key, snap] of Object.entries(snaps)) {
-        const tokenId = Number(key.replace(/^t:/, ""));
-        for (const p of (Array.isArray(snap.data) ? snap.data : []) as Array<{ id: string }>) managing.set(p.id, [...(managing.get(p.id) ?? []), tokenId]);
-      }
-      const candidates = await loadCandidates(owner, [...new Set(pageIds.flatMap((id) => managing.get(id) ?? []))]);
-      const byId = new Map(candidates.map((c) => [c.tokenId, c]));
+      const tokensOf = await tokensForPages(owner, pageIds);
       const results: Record<string, unknown> = {};
       for (const pageId of pageIds) {
-        const mine = (managing.get(pageId) ?? []).map((t) => byId.get(t)).filter((c): c is NonNullable<typeof c> => !!c);
+        const mine = tokensOf(pageId);
         results[pageId] = mine.length ? await publishToPage(pageId, mine, post) : { ok: false, error: "Không có token nào của bạn quản lý Trang này (mở Insight để đọc lại danh sách Trang)" };
       }
       return { scheduledAt: post.scheduledAt ? new Date(post.scheduledAt * 1000).toISOString() : null, results };
@@ -391,6 +396,30 @@ export const TOOLS: Tool[] = [
     inputSchema: obj({ limit: { type: "integer", minimum: 1, maximum: 50, default: 20 } }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async (owner, a, origin) => ({ videos: await listVideos(owner, origin, a.limit == null ? 20 : intArg(a.limit, "limit", 1, 50)) }),
+  },
+  {
+    name: "delete_uploaded_video", title: "Xoá video đã tải lên",
+    description: "Xoá 1 video khỏi kho (link công khai ngừng ngay) để trả chỗ cho video sau. Video đã đăng hoặc đã hẹn giờ: truyền posts gồm MỌI Trang đã đăng (postId mà publish_to_pages trả về); chỉ xoá khi Facebook báo đã lấy và xử lý xong file (video_status = ready) ở tất cả, chưa xong thì không xoá gì — đợi vài phút rồi gọi lại. Bỏ posts chỉ khi video chưa dùng cho bài nào. Không ảnh hưởng bài trên Trang.",
+    inputSchema: obj({
+      id: { type: "string", description: "id video (list_uploaded_videos)" },
+      posts: { type: "array", maxItems: 20, description: "Các bài dùng video này", items: obj({
+        page_id: { type: "string", description: "id Trang" }, video_id: { type: "string", description: "postId trong kết quả publish_to_pages" },
+      }, ["page_id", "video_id"]) },
+    }, ["id"]),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    run: async (owner, a) => {
+      if (a.posts != null && !Array.isArray(a.posts)) bad("posts: phải là danh sách {page_id, video_id}");
+      const posts = ((a.posts ?? []) as Array<Record<string, unknown> | null>).map((p) => ({ pageId: String(p?.page_id ?? ""), videoId: String(p?.video_id ?? "") }));
+      if (posts.length > 20) bad("posts: tối đa 20 bài mỗi lần");
+      if (posts.some((p) => !/^\d+$/.test(p.pageId) || !/^\d+$/.test(p.videoId))) bad("posts: page_id và video_id phải là dãy số (video_id = postId từ publish_to_pages)");
+      if (posts.length) {
+        const tokensOf = await tokensForPages(owner, posts.map((p) => p.pageId));
+        const checks = [];
+        for (const p of posts) checks.push({ page_id: p.pageId, video_id: p.videoId, ...(await pageVideoStatus(p.pageId, p.videoId, tokensOf(p.pageId))) });
+        if (checks.some((c) => !c.ready)) return { deleted: false, reason: "Facebook chưa báo lấy xong video ở mọi Trang nên chưa xoá. Đợi vài phút rồi gọi lại.", posts: checks };
+      }
+      return { deleted: true, ...(await deleteVideo(owner, String(a.id ?? ""))) };
+    },
   },
   {
     name: "compose_post_image", title: "Ghép chữ vào ảnh đăng bài",

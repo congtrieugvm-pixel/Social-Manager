@@ -3,6 +3,7 @@
 //        body: that 32 MB part (the last one is shorter); header X-File-Name: optional
 //        → { ok, part, parts } and, once every part is in, also { video: { id, url, … } }
 //        Sending a part again is safe (same u = same video).
+//   POST /internal/delete?id=<id>   from the main app only: delete a video before its 48 hours
 //   GET / HEAD /api/video/<id>.mp4   (single Range supported) — what Facebook downloads
 // The app lists videos from D1 (table media_videos, src/lib/video-store.ts).
 
@@ -36,6 +37,9 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     try {
+      // Only the main app reaches this path (its binding; the owner is checked there): worker-entry.js
+      // forwards nothing but /api/video*, and this Worker has no public URL.
+      if (url.pathname === "/internal/delete") return req.method === "POST" ? await remove(env, url) : refuse("Chỉ nhận POST", 405);
       if (url.pathname === "/api/video") return req.method === "POST" ? await upload(req, env, url) : refuse("Chỉ nhận POST", 405);
       return await serve(req, env, url);
     } catch (e) {
@@ -98,6 +102,15 @@ async function serve(req, env, url) {
   return new Response(res.body, { status, headers });
 }
 
+async function remove(env, url) {
+  const id = url.searchParams.get("id") ?? "";
+  if (!VIDEO_ID_RE.test(id)) return refuse("id không hợp lệ");
+  await env.VIDEOS.get(env.VIDEOS.idFromName(id)).fetch("https://video/", { method: "DELETE" });
+  // Also when the object was already empty: the row must not keep the space.
+  await env.DB.prepare("DELETE FROM media_videos WHERE id = ?").bind(id).run();
+  return json({ ok: true });
+}
+
 /** One video: its bytes in 1 MB rows. */
 export class VideoObject extends DurableObject {
   constructor(ctx, env) { super(ctx, env); this.sql = ctx.storage.sql; }
@@ -110,6 +123,11 @@ export class VideoObject extends DurableObject {
 
   async fetch(req) {
     if (req.method === "POST") return this.receive(req, JSON.parse(decodeURIComponent(req.headers.get("x-meta"))));
+    if (req.method === "DELETE") {
+      await this.ctx.storage.deleteAlarm();
+      await this.alarm();
+      return json({ ok: true });
+    }
     const q = new URL(req.url).searchParams;
     return this.send(Number(q.get("start")), Number(q.get("end")));
   }

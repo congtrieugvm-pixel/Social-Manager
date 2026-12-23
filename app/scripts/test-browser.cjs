@@ -869,6 +869,39 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
       assert.equal(v.length, 1); assert.ok(decodeURIComponent(v[0].join(' ')).includes(`${origin}/api/video/${id('a')}.mp4`));
     } finally { global.fetch = realFetch; load('src/lib/insight-snapshots.ts').loadSnapshots = realSnap; load('src/lib/insight-tokens.ts').loadCandidates = realCand; }
   });
+  await test('delete uploaded video: owner only, waits until Facebook has the file on every Page', async () => {
+    const m = load('src/lib/mcp-server.ts'), vs = load('src/lib/video-store.ts'), pp = load('src/lib/page-publish.ts');
+    const id = c => c.repeat(43), t = Math.floor(Date.now() / 1000);
+    sqlite.prepare("INSERT INTO media_videos VALUES (?,1,'v.mp4','video/mp4',5,'ready',?,?)").run(id('e'), t, t + 999);
+    const asked = [], store = { fetch: async (u, i) => { asked.push([u, i.method]); return Response.json({ ok: true }); } };
+    await assert.rejects(vs.deleteVideo(2, id('e'), store), e => e.status === 404);
+    await assert.rejects(vs.deleteVideo(1, 'bad', store), e => e.status === 400);
+    await assert.rejects(vs.deleteVideo(1, id('e'), null), e => e.status === 503);
+    assert.equal(asked.length, 0);
+    await assert.rejects(vs.deleteVideo(1, id('e'), { fetch: async () => new Response('', { status: 500 }) }), e => e.status === 502);
+    assert.deepEqual(await vs.deleteVideo(1, id('e'), store), { ok: true, id: id('e'), name: 'v.mp4', freedBytes: 5 });
+    assert.deepEqual(asked, [[`https://video-store/internal/delete?id=${id('e')}`, 'POST']]);
+    // The tool: nothing is deleted while one Page's video is still processing.
+    const snaps = load('src/lib/insight-snapshots.ts'), toks = load('src/lib/insight-tokens.ts');
+    const realFetch = global.fetch, realSnap = snaps.loadSnapshots, realCand = toks.loadCandidates;
+    const state = { 71: 'ready', 72: 'processing' };
+    global.fetch = async url => { const v = /\/(7\d)\?fields=status/.exec(String(url)); return Response.json(v ? { status: { video_status: state[v[1]] } } : { access_token: 'PT' }); };
+    toks.loadCandidates = async () => [{ tokenId: 77, token: 'UT', label: 'T1', kind: 'user', type: 'user' }];
+    snaps.loadSnapshots = async () => ({ 't:77': { data: [{ id: '111' }, { id: '222' }] } });
+    try {
+      const del = async posts => (await m.handleRpc(1, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'delete_uploaded_video', arguments: { id: id('e'), posts } } }, 'https://site.test')).result;
+      const both = [{ page_id: '111', video_id: '71' }, { page_id: '222', video_id: '72' }];
+      const wait = (await del(both)).structuredContent;
+      assert.equal(wait.deleted, false); assert.deepEqual(wait.posts.map(p => p.ready), [true, false]);
+      const noToken = (await del([{ page_id: '999', video_id: '71' }])).structuredContent;
+      assert.equal(noToken.deleted, false, 'cannot check = not deleted');
+      for (const posts of ['x', [{ page_id: '111' }], [null]]) assert.equal((await del(posts)).isError, true);
+      state[72] = 'ready';
+      assert.match((await del(both)).content[0].text, /Cloudflare/, 'all ready: goes on to the store (not bound in tests)');
+      assert.equal((await pp.pageVideoStatus('111', '71', [])).ready, false);
+    } finally { global.fetch = realFetch; snaps.loadSnapshots = realSnap; toks.loadCandidates = realCand; }
+    sqlite.prepare('DELETE FROM media_videos WHERE id=?').run(id('e'));
+  });
   await test('compose_post_image: input checks, allowed hosts, saved for its owner, composer errors', async () => {
     const pi = load('src/lib/post-image.ts'), ms = load('src/lib/media-store.ts'), m = load('src/lib/mcp-server.ts');
     const origin = 'https://site.test', url = 'https://upload.wikimedia.org/a/b.jpg';

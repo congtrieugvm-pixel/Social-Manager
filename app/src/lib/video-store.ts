@@ -44,3 +44,30 @@ export async function videoUrlFor(owner: number, id: string, origin: string): Pr
   if (!v) throw new AuthError("Không tìm thấy video (đã hết hạn 48 giờ, chưa tải xong hoặc không phải của bạn)", 400);
   return videoUrl(origin, id);
 }
+
+interface VideoStore { fetch(input: string, init?: RequestInit): Promise<Response> }
+
+/** The `VIDEO_STORE` service binding (Cloudflare only). */
+function getStore(): VideoStore | null {
+  if (process.env.APP_RUNTIME !== "cloudflare") return null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const cf = require("@opennextjs/cloudflare") as typeof import("@opennextjs/cloudflare");
+    return (cf.getCloudflareContext().env as { VIDEO_STORE?: VideoStore }).VIDEO_STORE ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Delete one of this user's videos now: its bytes and its row, so the space is free again. */
+export async function deleteVideo(owner: number, id: string, store = getStore()) {
+  if (!VIDEO_ID_RE.test(id)) throw new AuthError("id video không hợp lệ (lấy từ list_uploaded_videos)", 400);
+  const [v] = await db.select({ id: mediaVideos.id, name: mediaVideos.name, size: mediaVideos.size }).from(mediaVideos)
+    .where(and(eq(mediaVideos.id, id), eq(mediaVideos.ownerUserId, owner)));
+  if (!v) throw new AuthError("Không tìm thấy video", 404);
+  if (!store) throw new AuthError("Xoá video chỉ chạy trên máy chủ Cloudflare", 503);
+  // Not under /api/video*, the only paths worker-entry.js forwards: the public cannot call this.
+  const res = await store.fetch(`https://video-store/internal/delete?id=${id}`, { method: "POST" }).catch(() => null);
+  if (!res?.ok) throw new AuthError("Kho video đang lỗi, chưa xoá được. Thử lại sau.", 502);
+  return { ok: true, id: v.id, name: v.name, freedBytes: v.size };
+}

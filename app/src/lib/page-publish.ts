@@ -3,7 +3,7 @@
 // token itself). A post is SENT ONCE: an unclear failure is reported, never retried — retrying a
 // publish can post twice. Permission errors move on to the next token that manages the Page.
 
-import { graphPost, parseGraphError } from "@/lib/facebook";
+import { graphFetch, graphPost, parseGraphError } from "@/lib/facebook";
 import { pageTokenFor, type ReachCandidate } from "@/lib/page-reach";
 
 export interface PagePost {
@@ -97,4 +97,19 @@ export async function publishToPage(pageId: string, candidates: ReachCandidate[]
     }
   }
   return { ok: false, error: `Không đăng được: ${lastError}` };
+}
+
+/** Has Facebook received and encoded this Page video? With file_url it downloads on its own time, also
+ *  for a scheduled post, so our copy may only be deleted once video_status is "ready". Read-only. */
+export async function pageVideoStatus(pageId: string, videoId: string, candidates: ReachCandidate[]): Promise<{ ready: boolean; status: string }> {
+  let status = "Không có token nào quản lý Trang này";
+  for (const c of candidates) {
+    try {
+      const token = await pageTokenFor(c, pageId);
+      const r = await graphFetch<{ status?: { video_status?: string } }>(`/${videoId}?fields=status`, token);
+      status = r.status?.video_status ?? "không rõ";
+      return { ready: status === "ready", status };
+    } catch (e) { status = parseGraphError(e).message || "Không đọc được trạng thái"; }
+  }
+  return { ready: false, status };
 }
