@@ -170,6 +170,7 @@ CF Pages Functions **không hỗ trợ Cron Triggers**. Cần tạo Worker riên
 | Hotmail tự động đăng nhập (Playwright) | ❌ throws | Chạy 1 service riêng VPS |
 | Auto-fetch scheduler `setInterval` | ❌ no-op | Cron Worker (Bước 6) |
 | File upload tạm vào `data/` | ❌ no FS | Chuyển sang R2 nếu cần |
+| Video tải lên để đăng Page | ✅ Durable Object | Worker `social-manager-video` (`workers/video-store`): 500 MB/file, 4,5 GB tổng, tự xoá sau 48 giờ; `worker-entry.js` chuyển `/api/video*` sang đó |
 | Local DB browser tools | OK Node, ❌ CF | Dùng `wrangler d1 execute` query |
 | Next.js 16.2.x | ⚠️ may crash | Downgrade về 16.0.x nếu gặp issue [#1157](https://github.com/opennextjs/opennextjs-cloudflare/issues/1157) |
 

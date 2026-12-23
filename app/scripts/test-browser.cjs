@@ -18,7 +18,7 @@ function load(relative) {
     if (name === './db' || name === '@/lib/db') return { db };
     if (name.startsWith('@/')) return load(`src/${name.slice(2)}.ts`);
     if (name === './auth') return load('src/lib/auth.ts');
-    if (name.startsWith('.')) return load(path.relative(root, path.resolve(path.dirname(filename), name + '.ts')));
+    if (name.startsWith('.')) return load(path.relative(root, path.resolve(path.dirname(filename), /\.js$/.test(name) ? name : name + '.ts')));
     return require(name);
   };
   new Function('require', 'module', 'exports', compiled)(req, module, module.exports);
@@ -838,6 +838,36 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     assert.equal(sqlite.prepare('SELECT count(*) n FROM media_chunks WHERE file_id=?').get(img.id).n, 0);
     await ms.deleteImage(2, img2.id);
     assert.equal(sqlite.prepare('SELECT count(*) n FROM media_files').get().n, 0);
+  });
+  await test('uploaded videos: link command, list, publish_to_pages video_ids (owner-scoped, one per post)', async () => {
+    const m = load('src/lib/mcp-server.ts'), origin = 'https://site.test';
+    const tool = async (owner, name, args) => (await m.handleRpc(owner, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, origin)).result;
+    const data = r => JSON.parse(r.content[0].text);
+    const link = data(await tool(1, 'create_video_upload_link', {}));
+    assert.match(link.send_command, /https:\/\/site\.test\/api\/video\?t=sml_[A-Za-z0-9_-]{43}&u=\$U&size=\$S&part=\$i/);
+    assert.equal(link.max_size_mb, 500);
+    const id = c => c.repeat(43), t = Math.floor(Date.now() / 1000);
+    const add = sqlite.prepare("INSERT INTO media_videos VALUES (?,?,?,'video/mp4',5,?,?,?)");
+    add.run(id('a'), 1, 'a.mp4', 'ready', t, t + 999); add.run(id('b'), 1, 'b.mp4', 'uploading', t, t + 999);
+    add.run(id('c'), 1, 'c.mp4', 'ready', t, t - 1); add.run(id('d'), 2, 'd.mp4', 'ready', t, t + 999);
+    const { videos } = data(await tool(1, 'list_uploaded_videos', {}));
+    assert.deepEqual(videos.map(v => [v.id, v.name, v.size, v.url]), [[id('a'), 'a.mp4', 5, `${origin}/api/video/${id('a')}.mp4`]]);
+    const realFetch = global.fetch, realSnap = load('src/lib/insight-snapshots.ts').loadSnapshots, realCand = load('src/lib/insight-tokens.ts').loadCandidates;
+    const sent = [];
+    global.fetch = async (url, init) => { sent.push([String(url), String(init?.body ?? '')]); return Response.json({ id: '9', access_token: 'PT' }); };
+    load('src/lib/insight-snapshots.ts').loadSnapshots = async () => ({ 't:1': { data: [{ id: '111' }] } });
+    load('src/lib/insight-tokens.ts').loadCandidates = async () => [{ tokenId: 1, token: 'UT', label: 'T1', kind: 'user', type: 'user' }];
+    try {
+      const post = a => tool(1, 'publish_to_pages', { page_ids: ['111'], message: 'x', ...a });
+      for (const a of [{ video_ids: [id('b')] }, { video_ids: [id('c')] }, { video_ids: [id('d')] }, { video_ids: ['bad'] },
+        { video_ids: [id('a'), id('a')] }, { video_ids: [id('a')], video_url: 'https://x/y.mp4' }, { video_ids: [id('a')], image_urls: ['https://x/y.jpg'] }])
+        assert.equal((await post(a)).isError, true, JSON.stringify(a));
+      assert.equal(sent.length, 0, 'refused before calling Facebook');
+      const ok = await post({ video_ids: [id('a')] });
+      assert.equal(data(ok).results['111'].ok, true, ok.content[0].text);
+      const v = sent.filter(([u]) => u.includes('/111/videos'));
+      assert.equal(v.length, 1); assert.ok(decodeURIComponent(v[0].join(' ')).includes(`${origin}/api/video/${id('a')}.mp4`));
+    } finally { global.fetch = realFetch; load('src/lib/insight-snapshots.ts').loadSnapshots = realSnap; load('src/lib/insight-tokens.ts').loadCandidates = realCand; }
   });
   await test('compose_post_image: input checks, allowed hosts, saved for its owner, composer errors', async () => {
     const pi = load('src/lib/post-image.ts'), ms = load('src/lib/media-store.ts'), m = load('src/lib/mcp-server.ts');
