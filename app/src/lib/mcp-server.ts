@@ -17,6 +17,7 @@ import { groupLabel } from "@/lib/page-groups";
 import { callsPerPage, checkPost, publishToPage } from "@/lib/page-publish";
 import { callWebApi, listWebApi } from "@/lib/mcp-api";
 import { createUploadLink, imageUrlsFor, listImages } from "@/lib/media-store";
+import { MAX_VIDEO_MB, createVideoUploadLink, listVideos, videoUrlFor } from "@/lib/video-store";
 import { composePostImage } from "@/lib/post-image";
 
 export const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -28,6 +29,7 @@ const INSTRUCTIONS = [
   "Ẩn bài và đổi username thay đổi tài khoản thật (đổi username bị khóa 30 ngày): hỏi lại người dùng trước khi gọi.",
   "Facebook Page: list_facebook_pages (Trang + token quản lý) → publish_to_pages. Người dùng đã bảo đăng thì đăng luôn, KHÔNG hỏi xác nhận lại; chỉ hỏi khi thiếu nội dung/ảnh hoặc không rõ đăng Trang nào. Đăng xong báo kết quả từng Trang; Trang lỗi không rõ ràng thì không tự đăng lại.",
   "Ảnh để đăng: TỰ gửi, không nhờ người dùng tải lại và không hỏi xin phép tải ảnh. Có công cụ chạy lệnh (Cowork, Claude Code, chạy mã trong chat) thì gọi create_image_upload_link một lần rồi chạy lệnh trong send_command cho từng file ảnh; kết quả trả image.id → publish_to_pages với image_ids (đúng thứ tự người dùng muốn). Chỉ khi không có công cụ chạy lệnh, không có file, hoặc mạng bị chặn mới đưa upload_page cho người dùng.",
+  "Video để đăng lên Facebook Page: TỰ tải lên, không bắt người dùng tải tay và không hỏi xin phép. Gọi create_video_upload_link một lần rồi chạy send_command cho từng file video; kết quả cuối trả video.id → publish_to_pages với video_ids (mỗi bài 1 video; nhiều video thì gọi nhiều lần). Video đã tải trong 48 giờ: list_uploaded_videos, không tải lại.",
   "Cần ảnh đăng bài ghép chữ từ ảnh Wikimedia/Flickr: compose_post_image (máy chủ tự tải ảnh, ghép chữ, lưu 48 giờ) → dùng id trả về cho publish_to_pages (image_ids).",
   "Mọi tính năng khác của website (sửa/xóa/nhập/xuất tài khoản TikTok, nhóm, trạng thái, proxy, tài khoản Facebook, token & nhóm Trang, tự bình luận, kênh YouTube, NexLev, quản trị người dùng): list_web_api để xem API → call_web_api để gọi, kết quả giống hệt thao tác trên web.",
   "Trước khi xóa, sửa hàng loạt, chuyển tài khoản, bình luận công khai: nói rõ sẽ làm gì và chờ người dùng đồng ý (đăng bài lên Trang theo yêu cầu thì không cần).",
@@ -303,20 +305,25 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "publish_to_pages", title: "Đăng bài lên Facebook Page",
-    description: "Đăng (hoặc hẹn giờ) một bài lên nhiều Facebook Page: nội dung, link, ảnh (ảnh đã tải lên qua image_ids và/hoặc link công khai, tối đa 10) hoặc 1 video (link công khai). Mỗi Trang đăng 1 lần bằng token quản lý nó. Người dùng yêu cầu đăng thì đăng luôn, không hỏi xác nhận lại.",
+    description: "Đăng (hoặc hẹn giờ) một bài lên nhiều Facebook Page: nội dung, link, ảnh (ảnh đã tải lên qua image_ids và/hoặc link công khai, tối đa 10) hoặc 1 video (đã tải lên qua video_ids, hoặc link công khai video_url). Mỗi Trang đăng 1 lần bằng token quản lý nó. Người dùng yêu cầu đăng thì đăng luôn, không hỏi xác nhận lại.",
     inputSchema: obj({
       page_ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 10, description: "id Trang (list_facebook_pages); tối đa 10 mỗi lần (ít hơn khi nhiều ảnh)" },
       message: { type: "string" }, link: { type: "string" },
       image_ids: { type: "array", items: { type: "string" }, maxItems: 10, description: "Ảnh người dùng đã tải lên (id từ list_uploaded_images) — đứng trước image_urls" },
-      image_urls: { type: "array", items: { type: "string" }, maxItems: 10, description: "Link ảnh công khai" }, video_url: { type: "string" },
+      image_urls: { type: "array", items: { type: "string" }, maxItems: 10, description: "Link ảnh công khai" }, video_url: { type: "string", description: "Link video công khai (khi không dùng video_ids)" },
+      video_ids: { type: "array", items: { type: "string" }, maxItems: 1, description: "Video đã tải lên (id từ create_video_upload_link / list_uploaded_videos). Mỗi bài 1 video; không dùng cùng video_url hoặc ảnh" },
       scheduled_at: { type: "string", description: "Giờ hẹn ISO 8601 (vd 2026-12-20T20:00:00+07:00), 10 phút – 30 ngày tới. Bỏ trống = đăng ngay." },
     }, ["page_ids"]),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     run: async (owner, a, origin) => {
       const uploaded = await imageUrlsFor(owner, (Array.isArray(a.image_ids) ? a.image_ids : []).map(String), origin);
+      const videoIds = (Array.isArray(a.video_ids) ? a.video_ids : []).map(String);
+      if (videoIds.length > 1) bad("video_ids: mỗi bài chỉ 1 video — gọi publish_to_pages riêng cho từng video");
+      if (videoIds.length && a.video_url) bad("Chỉ dùng video_ids hoặc video_url, không cả hai");
+      const videoUrl = videoIds.length ? await videoUrlFor(owner, videoIds[0], origin) : a.video_url;
       let post;
       try {
-        post = checkPost({ message: a.message, link: a.link, imageUrls: [...uploaded, ...(Array.isArray(a.image_urls) ? a.image_urls : [])], videoUrl: a.video_url,
+        post = checkPost({ message: a.message, link: a.link, imageUrls: [...uploaded, ...(Array.isArray(a.image_urls) ? a.image_urls : [])], videoUrl,
           scheduledAt: typeof a.scheduled_at === "string" && a.scheduled_at ? Math.floor(Date.parse(a.scheduled_at) / 1000) : null });
       } catch (e) { return bad(e instanceof Error ? e.message : "Bài đăng không hợp lệ"); }
       const pageIds = (Array.isArray(a.page_ids) ? a.page_ids : []).map(String).filter((x) => /^\d+$/.test(x));
@@ -362,6 +369,28 @@ export const TOOLS: Tool[] = [
     inputSchema: obj({ limit: { type: "integer", minimum: 1, maximum: 50, default: 20 } }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async (owner, a, origin) => ({ images: await listImages(owner, origin, a.limit == null ? 20 : intArg(a.limit, "limit", 1, 50)) }),
+  },
+  {
+    name: "create_video_upload_link", title: "Tải video lên",
+    description: `Tải video lên web để đăng Facebook Page. Gọi một lần (dùng 2 giờ, cho nhiều video), rồi TỰ chạy send_command (bash) bằng công cụ chạy lệnh của bạn cho từng file — không cần hỏi người dùng. Dòng kết quả cuối có video.id và video.url (link công khai) → dùng id cho publish_to_pages (video_ids). MP4/MOV tối đa ${MAX_VIDEO_MB} MB, giữ 48 giờ.`,
+    inputSchema: obj({}),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    run: async (owner, _a, origin) => {
+      const l = await createVideoUploadLink(owner, origin);
+      return {
+        send_command: l.command,
+        how: "Tự chạy send_command trong bash cho từng video, chỉ thay đường dẫn ở F=\"…\". Lệnh gửi file theo từng phần 32 MB, mỗi phần in một dòng {\"ok\":true,…}; dòng cuối có {\"video\":{\"id\":…,\"url\":…}} → dùng id cho publish_to_pages (video_ids). Video lớn có thể mất vài phút: đặt thời gian chờ của lệnh đủ dài hoặc chạy nền. Dòng có \"error\" thì đọc lý do rồi chạy lại cả lệnh.",
+        if_blocked: `Lệnh bị chặn mạng (403 / blocked / CONNECT tunnel failed): báo người dùng bật MỘT LẦN trong Claude: Settings → Capabilities → "Use the internet while making files" → Allowed websites → Manage → Add a website → ${l.host}, rồi mở cuộc trò chuyện mới.`,
+        max_size_mb: MAX_VIDEO_MB, expires_at: l.expiresAt, note: "Video tự xoá sau 48 giờ.",
+      };
+    },
+  },
+  {
+    name: "list_uploaded_videos", title: "Video đã tải lên",
+    description: "Video đã tải lên bằng create_video_upload_link trong 48 giờ qua, mới nhất trước: id, tên file, cỡ (byte), link công khai, hạn xoá. Dùng id cho publish_to_pages (video_ids).",
+    inputSchema: obj({ limit: { type: "integer", minimum: 1, maximum: 50, default: 20 } }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    run: async (owner, a, origin) => ({ videos: await listVideos(owner, origin, a.limit == null ? 20 : intArg(a.limit, "limit", 1, 50)) }),
   },
   {
     name: "compose_post_image", title: "Ghép chữ vào ảnh đăng bài",

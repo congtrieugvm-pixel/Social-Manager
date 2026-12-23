@@ -1,0 +1,27 @@
+# Uploaded videos for Facebook posts (MCP tool create_video_upload_link). R2 is not enabled on the
+# account, so each video lives in its own SQLite-backed Durable Object (Free plan: 1 GB per object,
+# 5 GB per account) and deletes itself after 48 hours with an alarm.
+# Reachable only through the main Worker (worker-entry.js forwards /api/video*), no public URL.
+# Deployed by CI before the main Worker: `npx wrangler deploy -c workers/video-store/wrangler.toml`.
+name = "social-manager-video"
+main = "index.js"
+compatibility_date = "2026-04-01"
+workers_dev = false
+preview_urls = false
+
+[observability]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "social-manager"
+database_id = "750d454e-c01f-4a68-a96e-2faee4fa5d4d"
+migrations_dir = "../../drizzle/migrations"
+
+[[durable_objects.bindings]]
+name = "VIDEOS"
+class_name = "VideoObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["VideoObject"]

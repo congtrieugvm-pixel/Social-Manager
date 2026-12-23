@@ -379,6 +379,17 @@ export const mediaUploadLinks = sqliteTable("media_upload_links", {
   createdAt: integer("created_at").notNull(),
   expiresAt: integer("expires_at").notNull(),
 });
+// Uploaded videos (migration 0033): the bytes are in the social-manager-video Worker, public at /api/video/<id>.mp4.
+export const mediaVideos = sqliteTable("media_videos", {
+  id: text("id").primaryKey(),
+  ownerUserId: integer("owner_user_id").notNull(),
+  name: text("name"),
+  mime: text("mime").notNull(),
+  size: integer("size").notNull(),
+  status: text("status").notNull(), // uploading | ready
+  createdAt: integer("created_at").notNull(), // unix s
+  expiresAt: integer("expires_at").notNull(), // unix s
+});
 // MCP keys (migration 0029): never expire, several per user; OAuth connections are rows too.
 export const mcpKeys = sqliteTable("mcp_keys", {
   id: integer("id").primaryKey({ autoIncrement: true }),

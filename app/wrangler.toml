@@ -1,7 +1,8 @@
 name = "social-manager"
 compatibility_date = "2026-04-01"
 compatibility_flags = ["nodejs_compat"]
-main = ".open-next/worker.js"
+# The OpenNext worker plus a pass-through for /api/video* (see the file).
+main = "worker-entry.js"
 workers_dev = true
 
 # No [limits] block: the account is on the Workers Free plan, where setting
@@ -37,3 +38,9 @@ service = "social-manager-tiktok"
 [[services]]
 binding = "IMAGE_COMPOSER"
 service = "social-manager-composer"
+
+# ── Uploaded videos (workers/video-store) ────────────────────────
+# worker-entry.js forwards /api/video* here; keeps videos for 48 hours.
+[[services]]
+binding = "VIDEO_STORE"
+service = "social-manager-video"
