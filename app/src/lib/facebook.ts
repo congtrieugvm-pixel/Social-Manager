@@ -87,9 +87,13 @@ export async function graphFetch<T>(pathAndQuery: string, accessToken: string): 
   return data as T;
 }
 
+/** Graph v27 (2026-11-04) is the first to take `is_ai_generated` when editing a Page post; an older
+ *  version does not apply it. Only that call uses this base. */
+export const GRAPH_BASE_V27 = process.env.FB_GRAPH_BASE || "https://graph.facebook.com/v27.0";
+
 /** POST form fields to Graph (e.g. a comment); errors carry `.graph` like graphFetch. */
-export async function graphPost<T>(path: string, fields: Record<string, string>, accessToken: string): Promise<T> {
-  const res = await fetch(`${GRAPH_BASE}${path}`, {
+export async function graphPost<T>(path: string, fields: Record<string, string>, accessToken: string, base = GRAPH_BASE): Promise<T> {
+  const res = await fetch(`${base}${path}`, {
     method: "POST",
     cache: "no-store",
     headers: { "content-type": "application/x-www-form-urlencoded" },

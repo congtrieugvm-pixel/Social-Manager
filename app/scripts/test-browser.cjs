@@ -697,6 +697,70 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     const unauth = await mcpRoute.POST(new Request(`${origin}/api/mcp`, { method: 'POST', body: '{}' }));
     assert.equal(unauth.status, 401); assert.match(unauth.headers.get('www-authenticate'), /resource_metadata="https:\/\/site\.test\/\.well-known\/oauth-protected-resource"/);
   });
+  await test('Nhãn AI: set by editing the post on Graph v27, video/photo id → post id, pending, never posts twice', async () => {
+    const pp = load('src/lib/page-publish.ts');
+    const at = Math.floor(Date.now() / 1000) + 7200;
+    assert.equal(pp.checkPost({ message: 'x' }).aiLabel, false);
+    assert.equal(pp.checkPost({ message: 'x', aiLabel: true }).aiLabel, true);
+    assert.throws(() => pp.checkPost({ message: 'x', aiLabel: 'true' }), /Nhãn AI/);
+    const calls = [];
+    const realFetch = global.fetch;
+    let scheduled = [], published = [], labelReply = { success: true }, labelStatus = 200;
+    global.fetch = async (url, init = {}) => {
+      const u = new URL(url); const method = init.method ?? 'GET';
+      const body = init.body ? Object.fromEntries(new URLSearchParams(String(init.body))) : {};
+      calls.push({ method, path: u.pathname, body });
+      const json = (status, data) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+      if (u.pathname.endsWith('/scheduled_posts')) return json(200, { data: scheduled });
+      if (u.pathname.endsWith('/published_posts')) return json(200, { data: published });
+      if (method === 'GET') return json(200, { access_token: 'PT' });
+      if (u.pathname.endsWith('/videos')) return json(200, { id: '9001' });
+      if (u.pathname.endsWith('/photos')) return json(200, body.published === 'false' ? { id: '7001' } : { id: '7001', post_id: '501_7001' });
+      if (u.pathname.endsWith('/feed')) return json(200, { id: '501_6001' });
+      return json(labelStatus, labelReply);
+    };
+    const edits = () => calls.filter(c => c.method === 'POST' && 'is_ai_generated' in c.body);
+    const creates = () => calls.filter(c => c.method === 'POST' && !('is_ai_generated' in c.body));
+    const cand = id => ({ tokenId: id, label: `T${id}`, kind: 'user', fbId: 'u', token: `U${id}` });
+    const publish = raw => { calls.length = 0; return pp.publishToPage('501', [cand(951), cand(952)], pp.checkPost({ message: 'x', aiLabel: true, ...raw })); };
+    try {
+      // Not asked for: no extra call, no field.
+      const plain = await publish({ aiLabel: false });
+      assert.ok(!('aiLabel' in plain)); assert.equal(edits().length, 0);
+      // Text post: its id is the post id; edited once, on v27, with nothing but the label.
+      assert.deepEqual((await publish({})).aiLabel, { ok: true, postId: '501_6001' });
+      assert.equal(edits().length, 1); assert.match(edits()[0].path, /^\/v27\.0\/501_6001$/);
+      assert.deepEqual(Object.keys(edits()[0].body).sort(), ['access_token', 'is_ai_generated']); assert.equal(edits()[0].body.is_ai_generated, 'true');
+      assert.ok(creates().every(c => c.path.startsWith('/v23.0/') && !('is_ai_generated' in c.body)));
+      // Photo now (post_id given) and scheduled (only a photo id: found through scheduled_posts).
+      assert.equal((await publish({ imageUrls: ['https://a/1.jpg'] })).aiLabel.postId, '501_7001');
+      scheduled = [{ id: '501_70019', permalink_url: 'https://www.facebook.com/photo.php?fbid=70019&type=3' }, { id: '501_7001', permalink_url: 'https://www.facebook.com/photo.php?fbid=7001&type=3' }];
+      assert.equal((await publish({ imageUrls: ['https://a/1.jpg'], scheduledAt: at })).aiLabel.postId, '501_7001');
+      // Scheduled video: the video id is only in the permalink; a longer id must not match.
+      scheduled = [{ id: '501_1', permalink_url: 'https://www.facebook.com/reel/90019/' }, { id: '501_2', permalink_url: 'https://www.facebook.com/reel/9001/' }];
+      const v = await publish({ videoUrl: 'https://a/v.mp4', scheduledAt: at });
+      assert.equal(v.postId, '9001'); assert.deepEqual(v.aiLabel, { ok: true, postId: '501_2' });
+      // Video now, not listed yet: the post is reported as up, label pending, posted exactly once.
+      const p = await publish({ videoUrl: 'https://a/v.mp4' });
+      assert.equal(p.ok, true); assert.equal(p.aiLabel.ok, false); assert.equal(p.aiLabel.pending, true);
+      assert.equal(creates().length, 1); assert.equal(edits().length, 0);
+      assert.ok(calls.length <= pp.callsPerPage(pp.checkPost({ message: 'x', videoUrl: 'https://a/v.mp4', aiLabel: true })) + 1);
+      // Facebook refuses the label (even as a permission error): still posted once, never via the next token.
+      labelStatus = 400; labelReply = { error: { message: 'Permissions error', code: 200 } };
+      const refused = await publish({});
+      assert.equal(refused.ok, true); assert.match(refused.aiLabel.error, /#200/); assert.equal(refused.aiLabel.pending, false); assert.equal(creates().length, 1);
+      // An answer without success:true is not reported as labelled.
+      labelStatus = 200; labelReply = {};
+      assert.equal((await publish({})).aiLabel.ok, false);
+      // Later: label by the video id, once published; off = false; wrong Page's post id refused.
+      labelReply = { success: true }; scheduled = []; published = [{ id: '501_3', permalink_url: 'https://www.facebook.com/501/videos/ten-phim/9001/' }];
+      calls.length = 0;
+      assert.deepEqual(await pp.setAiLabel('501', '9001', false, [cand(951)]), { ok: true, postId: '501_3' });
+      assert.equal(edits()[0].body.is_ai_generated, 'false'); assert.equal(creates().length, 0);
+      calls.length = 0;
+      assert.equal((await pp.setAiLabel('501', '777_3', true, [cand(951)])).ok, false); assert.equal(calls.length, 0);
+    } finally { global.fetch = realFetch; }
+  });
   await test('Đăng bài lên Page: checks, token fallback on permission, never posts twice, photos, schedule, MCP tools', async () => {
     const pp = load('src/lib/page-publish.ts');
     const nowSec = Math.floor(Date.now() / 1000);
@@ -742,7 +806,7 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
       assert.equal(posts[2].body.scheduled_publish_time, String(at)); assert.ok(posts[2].body['attached_media[1]'].includes('media_fbid'));
     } finally { global.fetch = realFetch; }
     const names = (await load('src/lib/mcp-server.ts').handleRpc(1, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).result.tools.map(t => t.name);
-    assert.ok(names.includes('list_facebook_pages') && names.includes('publish_to_pages'));
+    assert.ok(names.includes('list_facebook_pages') && names.includes('publish_to_pages') && names.includes('set_ai_label'));
   });
   await test('MCP call_web_api: every website feature as the key owner only; private routes refused', async () => {
     const m = load('src/lib/mcp-server.ts');

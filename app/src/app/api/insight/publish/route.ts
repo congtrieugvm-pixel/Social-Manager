@@ -5,8 +5,8 @@ import { loadCandidates } from "@/lib/insight-tokens";
 import { callsPerPage, checkPost, publishToPage, type PublishResult } from "@/lib/page-publish";
 import { errorResponse } from "../_util";
 
-// POST /api/insight/publish  { pages: [{ pageId, tokens: [tokenId…] }], post: { message, link?, imageUrls?, videoUrl?, scheduledAt? } }
-// → { results: { [pageId]: { ok, postId, via, scheduled } | { ok: false, error } }, maxPages }
+// POST /api/insight/publish  { pages: [{ pageId, tokens: [tokenId…] }], post: { message, link?, imageUrls?, videoUrl?, scheduledAt?, aiLabel? } }
+// → { results: { [pageId]: { ok, postId, via, scheduled, aiLabel? } | { ok: false, error } }, maxPages }
 // Publishes (or schedules) the post on each Page with a token that manages it. The body is the real
 // request body (a long post can exceed header limits); the X-Body header is still accepted.
 // Workers allow ~50 outgoing calls per request: a request takes only as many Pages as fit

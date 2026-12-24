@@ -14,7 +14,7 @@ import { insightPageAssignments, insightPageGroups, insightTokens } from "@/lib/
 import { loadSnapshots } from "@/lib/insight-snapshots";
 import { loadCandidates } from "@/lib/insight-tokens";
 import { groupLabel } from "@/lib/page-groups";
-import { callsPerPage, checkPost, pageVideoStatus, publishToPage } from "@/lib/page-publish";
+import { MAX_LABELS, callsPerPage, checkPost, pageVideoStatus, publishToPage, setAiLabel } from "@/lib/page-publish";
 import { callWebApi, listWebApi } from "@/lib/mcp-api";
 import { createUploadLink, imageUrlsFor, listImages } from "@/lib/media-store";
 import { MAX_VIDEO_GB, createVideoUploadLink, deleteVideo, listVideos, videoUrlFor } from "@/lib/video-store";
@@ -30,6 +30,7 @@ const INSTRUCTIONS = [
   "Facebook Page: list_facebook_pages (Trang + token quản lý) → publish_to_pages. Người dùng đã bảo đăng thì đăng luôn, KHÔNG hỏi xác nhận lại; chỉ hỏi khi thiếu nội dung/ảnh hoặc không rõ đăng Trang nào. Đăng xong báo kết quả từng Trang; Trang lỗi không rõ ràng thì không tự đăng lại.",
   "Ảnh để đăng: TỰ gửi, không nhờ người dùng tải lại và không hỏi xin phép tải ảnh. Có công cụ chạy lệnh (Cowork, Claude Code, chạy mã trong chat) thì gọi create_image_upload_link một lần rồi chạy lệnh trong send_command cho từng file ảnh; kết quả trả image.id → publish_to_pages với image_ids (đúng thứ tự người dùng muốn). Chỉ khi không có công cụ chạy lệnh, không có file, hoặc mạng bị chặn mới đưa upload_page cho người dùng.",
   "Video để đăng lên Facebook Page: TỰ tải lên, không bắt người dùng tải tay và không hỏi xin phép. Gọi create_video_upload_link một lần rồi chạy send_command cho từng file video; kết quả cuối trả video.id → publish_to_pages với video_ids (mỗi bài 1 video; nhiều video thì gọi nhiều lần). Video đã tải trong 48 giờ: list_uploaded_videos, không tải lại. Đã đăng / hẹn giờ xong ở mọi Trang cần đăng: gọi delete_uploaded_video kèm posts để trả chỗ trong kho; báo Facebook chưa lấy xong thì đợi vài phút rồi gọi lại, không bỏ posts.",
+  "Bài có video/ảnh làm bằng AI: publish_to_pages với ai_label: true để gắn nhãn AI của Facebook. Bài vẫn được đăng kể cả khi chưa gắn được nhãn: xem aiLabel trong kết quả từng Trang; pending = true thì đợi vài phút rồi gọi set_ai_label (KHÔNG đăng lại bài).",
   "Cần ảnh đăng bài ghép chữ từ ảnh Wikimedia/Flickr: compose_post_image (máy chủ tự tải ảnh, ghép chữ, lưu 48 giờ) → dùng id trả về cho publish_to_pages (image_ids).",
   "Mọi tính năng khác của website (sửa/xóa/nhập/xuất tài khoản TikTok, nhóm, trạng thái, proxy, tài khoản Facebook, token & nhóm Trang, tự bình luận, kênh YouTube, NexLev, quản trị người dùng): list_web_api để xem API → call_web_api để gọi, kết quả giống hệt thao tác trên web.",
   "Trước khi xóa, sửa hàng loạt, chuyển tài khoản, bình luận công khai: nói rõ sẽ làm gì và chờ người dùng đồng ý (đăng bài lên Trang theo yêu cầu thì không cần).",
@@ -326,6 +327,7 @@ export const TOOLS: Tool[] = [
       image_urls: { type: "array", items: { type: "string" }, maxItems: 10, description: "Link ảnh công khai" }, video_url: { type: "string", description: "Link video công khai (khi không dùng video_ids)" },
       video_ids: { type: "array", items: { type: "string" }, maxItems: 1, description: "Video đã tải lên (id từ create_video_upload_link / list_uploaded_videos). Mỗi bài 1 video; không dùng cùng video_url hoặc ảnh" },
       scheduled_at: { type: "string", description: "Giờ hẹn ISO 8601 (vd 2026-12-20T20:00:00+07:00), 10 phút – 30 ngày tới. Bỏ trống = đăng ngay." },
+      ai_label: { type: "boolean", description: "true = gắn nhãn AI của Facebook (tự khai nội dung làm bằng AI), cho bài video, ảnh, chữ; đăng ngay hoặc hẹn giờ. Kết quả từng Trang có aiLabel: ok, hoặc pending/error — khi đó dùng set_ai_label, không đăng lại" },
     }, ["page_ids"]),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     run: async (owner, a, origin) => {
@@ -337,7 +339,7 @@ export const TOOLS: Tool[] = [
       let post;
       try {
         post = checkPost({ message: a.message, link: a.link, imageUrls: [...uploaded, ...(Array.isArray(a.image_urls) ? a.image_urls : [])], videoUrl,
-          scheduledAt: typeof a.scheduled_at === "string" && a.scheduled_at ? Math.floor(Date.parse(a.scheduled_at) / 1000) : null });
+          scheduledAt: typeof a.scheduled_at === "string" && a.scheduled_at ? Math.floor(Date.parse(a.scheduled_at) / 1000) : null, aiLabel: a.ai_label });
       } catch (e) { return bad(e instanceof Error ? e.message : "Bài đăng không hợp lệ"); }
       const pageIds = (Array.isArray(a.page_ids) ? a.page_ids : []).map(String).filter((x) => /^\d+$/.test(x));
       const maxPages = Math.max(1, Math.min(10, Math.floor(40 / callsPerPage(post))));
@@ -350,6 +352,27 @@ export const TOOLS: Tool[] = [
         results[pageId] = mine.length ? await publishToPage(pageId, mine, post) : { ok: false, error: "Không có token nào của bạn quản lý Trang này (mở Insight để đọc lại danh sách Trang)" };
       }
       return { scheduledAt: post.scheduledAt ? new Date(post.scheduledAt * 1000).toISOString() : null, results };
+    },
+  },
+  {
+    name: "set_ai_label", title: "Gắn nhãn AI cho bài trên Trang",
+    description: "Gắn (hoặc bỏ) nhãn AI của Facebook cho bài ĐÃ đăng hoặc ĐÃ hẹn giờ trên Trang; không đổi nội dung, giờ hẹn hay đăng lại bài. Dùng khi publish_to_pages trả aiLabel chưa ok, hoặc cho bài cũ người dùng muốn gắn. pending = true: Facebook chưa hiện bài (video đang xử lý), đợi vài phút rồi gọi lại. Facebook chỉ cho sửa bài được tạo bằng cùng ứng dụng của token.",
+    inputSchema: obj({
+      posts: { type: "array", minItems: 1, maxItems: MAX_LABELS, items: obj({
+        page_id: { type: "string", description: "id Trang" }, post_id: { type: "string", description: "postId trong kết quả publish_to_pages, hoặc id bài dạng idTrang_idBài" },
+      }, ["page_id", "post_id"]) },
+      ai_label: { type: "boolean", description: "true (mặc định) = gắn nhãn, false = bỏ nhãn" },
+    }, ["posts"]),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    run: async (owner, a) => {
+      if (a.ai_label != null && typeof a.ai_label !== "boolean") bad("ai_label: phải là true hoặc false");
+      const posts = (Array.isArray(a.posts) ? a.posts as Array<Record<string, unknown> | null> : []).map((p) => ({ pageId: String(p?.page_id ?? ""), postId: String(p?.post_id ?? "") }));
+      if (!posts.length) bad("posts: cần danh sách {page_id, post_id}");
+      if (posts.length > MAX_LABELS) bad(`posts: tối đa ${MAX_LABELS} bài mỗi lần`);
+      const tokensOf = await tokensForPages(owner, posts.map((p) => p.pageId));
+      const results = [];
+      for (const p of posts) results.push({ page_id: p.pageId, post_id: p.postId, ...(await setAiLabel(p.pageId, p.postId, a.ai_label !== false, tokensOf(p.pageId))) });
+      return { aiLabel: a.ai_label !== false, results };
     },
   },
   {

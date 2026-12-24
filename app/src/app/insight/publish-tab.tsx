@@ -1,9 +1,10 @@
 "use client";
 
 import { groupLabel, isInGroup, orderGroups, type PageGroup as Group } from "@/lib/page-groups";
-import { useMemo, useRef, useState } from "react";
-import { CalendarClock, CheckCircle2, ExternalLink, Image as ImageIcon, Link2, Loader2, Send, Upload, Video, X, XCircle } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { CalendarClock, CheckCircle2, ExternalLink, Sparkles, Image as ImageIcon, Link2, Loader2, Send, Upload, Video, X, XCircle } from "lucide-react";
 import { confirmDialog, notify } from "@/app/_components/notify";
+import { postJson } from "@/lib/req-body";
 import { uploadImage, type UploadedImage } from "@/lib/image-upload";
 import { VideoPicker } from "./video-picker";
 
@@ -13,9 +14,12 @@ import { VideoPicker } from "./video-picker";
 
 interface Page { id: string; name: string; tokenIds: number[] }
 interface Token { id: number; label: string }
-type Result = { ok: true; postId: string; via: string; scheduled: boolean } | { ok: false; error: string };
+type AiLabel = { ok: true } | { ok: false; pending: boolean; error: string };
+type Result = { ok: true; postId: string; via: string; scheduled: boolean; aiLabel?: AiLabel } | { ok: false; error: string };
 
 const urlLines = (s: string) => s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+// A video's post appears on the Page only after Facebook has fetched it: keep trying to label it for a while.
+const LABEL_RETRY_MS = 30_000, LABEL_TRIES = 20, LABELS_PER_CALL = 8;
 const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
 export function PublishTab({ pages, groups, assignments, tokens }: { pages: Page[]; groups: Group[]; assignments: Record<string, number>; tokens: Token[] }) {
@@ -36,6 +40,9 @@ export function PublishTab({ pages, groups, assignments, tokens }: { pages: Page
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [running, setRunning] = useState<{ done: number; total: number } | null>(null);
   const [results, setResults] = useState<Record<string, Result>>({});
+  const [aiLabel, setAiLabel] = useState(false);
+  const [labelling, setLabelling] = useState(false);
+  const [labelTries, setLabelTries] = useState(0);
 
   const tokenName = useMemo(() => new Map(tokens.map((t) => [t.id, t.label])), [tokens]);
   const pageById = useMemo(() => new Map(pages.map((p) => [p.id, p])), [pages]);
@@ -85,19 +92,50 @@ export function PublishTab({ pages, groups, assignments, tokens }: { pages: Page
     void fetch(`/api/media?id=${encodeURIComponent(id)}`, { method: "DELETE", cache: "no-store" }).catch(() => undefined);
   };
 
+  const unlabelled = (pendingOnly: boolean) => Object.entries(results).filter(([, r]) => r.ok && r.aiLabel && !r.aiLabel.ok && (!pendingOnly || r.aiLabel.pending));
+  /** Label posts that are up but have no label yet. Never posts anything again. */
+  async function labelAgain(pendingOnly: boolean) {
+    const rows = unlabelled(pendingOnly).slice(0, LABELS_PER_CALL);
+    if (!rows.length || labelling) return;
+    setLabelling(true);
+    try {
+      const posts = rows.map(([pageId, r]) => ({ pageId, postId: r.ok ? r.postId : "", tokens: pageById.get(pageId)?.tokenIds ?? [] }));
+      const res = await postJson("/api/insight/ai-label", { posts }, { cache: "no-store" });
+      const data = await res.json().catch(() => ({})) as { results?: Record<string, AiLabel>; error?: string };
+      if (!res.ok || !data.results) { if (!pendingOnly) notify.error(data.error ?? `Lỗi máy chủ (HTTP ${res.status})`); return; }
+      setResults((cur) => {
+        const next = { ...cur };
+        for (const p of posts) {
+          const r = next[p.pageId], label = data.results![p.postId.startsWith(`${p.pageId}_`) ? p.postId : `${p.pageId}_${p.postId}`];
+          // Only the same post: another one may have been published on this Page meanwhile.
+          if (r?.ok && r.postId === p.postId && label) next[p.pageId] = { ...r, aiLabel: label };
+        }
+        return next;
+      });
+    } catch { if (!pendingOnly) notify.error("Mất kết nối — thử lại"); }
+    finally { setLabelling(false); setLabelTries((n) => n + 1); }
+  }
+  const waiting = !running && !labelling && labelTries < LABEL_TRIES && unlabelled(true).length > 0;
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setTimeout(() => void labelAgain(true), LABEL_RETRY_MS);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- restarted by each finished try
+  }, [waiting, labelTries]);
+
   async function publish() {
     if (problem || running) return;
     const targets = [...picked].map((id) => pageById.get(id)).filter((p): p is Page => !!p);
     const ok = await confirmDialog({
       title: scheduledAt ? "Hẹn giờ đăng bài" : "Đăng bài lên Trang",
-      message: `${scheduledAt ? `Hẹn đăng lúc ${new Date(scheduledAt * 1000).toLocaleString("vi-VN")}` : "Đăng ngay"} lên ${targets.length} Trang${imageList.length ? ` · ${imageList.length} ảnh` : media === "video" ? " · 1 video" : ""}. Mỗi Trang đăng 1 lần bằng token đang quản lý nó.`,
+      message: `${scheduledAt ? `Hẹn đăng lúc ${new Date(scheduledAt * 1000).toLocaleString("vi-VN")}` : "Đăng ngay"} lên ${targets.length} Trang${imageList.length ? ` · ${imageList.length} ảnh` : media === "video" ? " · 1 video" : ""}${aiLabel ? " · gắn nhãn AI" : ""}. Mỗi Trang đăng 1 lần bằng token đang quản lý nó.`,
       confirmLabel: scheduledAt ? "Hẹn giờ" : "Đăng",
     });
     if (!ok) return;
-    const post = { message: message.trim(), link: media === "none" ? link.trim() || null : null, imageUrls: imageList, videoUrl: media === "video" ? video.trim() : null, scheduledAt };
-    setResults({}); setRunning({ done: 0, total: targets.length });
+    const post = { message: message.trim(), link: media === "none" ? link.trim() || null : null, imageUrls: imageList, videoUrl: media === "video" ? video.trim() : null, scheduledAt, aiLabel };
+    setResults({}); setLabelTries(0); setRunning({ done: 0, total: targets.length });
     // As many Pages per request as the server takes (it says how many; photos cost more calls).
-    let per = Math.max(1, Math.min(10, Math.floor(40 / (1 + (imageList.length > 1 ? imageList.length + 1 : 1)))));
+    let per = Math.max(1, Math.min(10, Math.floor(40 / (1 + (imageList.length > 1 ? imageList.length + 1 : 1) + (aiLabel ? 3 : 0)))));
     let done = 0, okCount = 0;
     try {
       for (let i = 0; i < targets.length; i += per) {
@@ -180,6 +218,9 @@ export function PublishTab({ pages, groups, assignments, tokens }: { pages: Page
           <label style={{ display: "flex", gap: 6, alignItems: "center" }}><input type="radio" checked={when === "at"} onChange={() => setWhen("at")} /><CalendarClock size={14} aria-hidden="true" /> Hẹn giờ</label>
           {when === "at" && <input className="input" type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} style={{ width: "auto" }} />}
         </div>
+        <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13 }}>
+          <input type="checkbox" checked={aiLabel} onChange={(e) => setAiLabel(e.target.checked)} /><Sparkles size={14} aria-hidden="true" /> Gắn nhãn AI của Facebook (nội dung làm bằng AI)
+        </label>
         <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
           <button className="btn btn-primary" disabled={!!problem || !!running} onClick={() => void publish()}>
             {running ? <Loader2 size={16} className="spin" aria-hidden="true" /> : <Send size={16} aria-hidden="true" />}
@@ -196,11 +237,18 @@ export function PublishTab({ pages, groups, assignments, tokens }: { pages: Page
               <span style={{ minWidth: 0 }}>
                 <b>{pageById.get(pageId)?.name ?? pageId}</b>{" "}
                 {r.ok
-                  ? <>· {r.scheduled ? "đã hẹn giờ" : "đã đăng"} qua {r.via} · <a href={`https://www.facebook.com/${r.postId}`} target="_blank" rel="noreferrer">xem bài <ExternalLink size={11} aria-hidden="true" /></a></>
+                  ? <>· {r.scheduled ? "đã hẹn giờ" : "đã đăng"} qua {r.via} · <a href={`https://www.facebook.com/${r.postId}`} target="_blank" rel="noreferrer">xem bài <ExternalLink size={11} aria-hidden="true" /></a>{r.aiLabel && (r.aiLabel.ok ? " · đã gắn nhãn AI"
+                    : <span style={{ color: r.aiLabel.pending ? "var(--muted)" : "var(--danger)" }}> · {r.aiLabel.pending ? "chờ Facebook xử lý xong để gắn nhãn AI" : `chưa gắn được nhãn AI: ${r.aiLabel.error}`}</span>)}</>
                   : <span style={{ color: "var(--danger)" }}>· {r.error}</span>}
               </span>
             </div>
           ))}
+          {unlabelled(false).length > 0 && !running && <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+            <button className="btn" style={{ fontSize: 12, padding: "3px 10px" }} disabled={labelling} onClick={() => void labelAgain(false)}>
+              {labelling ? <Loader2 size={13} className="spin" aria-hidden="true" /> : <Sparkles size={13} aria-hidden="true" />} Gắn lại nhãn AI
+            </button>
+            <small style={{ color: "var(--muted)" }}>Bài đã lên Trang, chỉ còn thiếu nhãn.{waiting ? " Web tự thử lại mỗi 30 giây khi tab này còn mở." : ""}</small>
+          </div>}
         </div>}
       </section>
 
