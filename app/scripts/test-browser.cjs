@@ -845,9 +845,9 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     const data = r => JSON.parse(r.content[0].text);
     const link = data(await tool(1, 'create_video_upload_link', {}));
     assert.match(link.send_command, /https:\/\/site\.test\/api\/video\?t=sml_[A-Za-z0-9_-]{43}&u=\$U&size=\$S&part=\$i/);
-    assert.equal(link.max_size_mb, 500);
+    assert.equal(link.max_size_mb, 2048);
     const id = c => c.repeat(43), t = Math.floor(Date.now() / 1000);
-    const add = sqlite.prepare("INSERT INTO media_videos VALUES (?,?,?,'video/mp4',5,?,?,?)");
+    const add = sqlite.prepare("INSERT INTO media_videos VALUES (?,?,?,'video/mp4',5,?,?,?,'up')");
     add.run(id('a'), 1, 'a.mp4', 'ready', t, t + 999); add.run(id('b'), 1, 'b.mp4', 'uploading', t, t + 999);
     add.run(id('c'), 1, 'c.mp4', 'ready', t, t - 1); add.run(id('d'), 2, 'd.mp4', 'ready', t, t + 999);
     const { videos } = data(await tool(1, 'list_uploaded_videos', {}));
@@ -872,7 +872,7 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
   await test('delete uploaded video: owner only, waits until Facebook has the file on every Page', async () => {
     const m = load('src/lib/mcp-server.ts'), vs = load('src/lib/video-store.ts'), pp = load('src/lib/page-publish.ts');
     const id = c => c.repeat(43), t = Math.floor(Date.now() / 1000);
-    sqlite.prepare("INSERT INTO media_videos VALUES (?,1,'v.mp4','video/mp4',5,'ready',?,?)").run(id('e'), t, t + 999);
+    sqlite.prepare("INSERT INTO media_videos VALUES (?,1,'v.mp4','video/mp4',5,'ready',?,?,'up')").run(id('e'), t, t + 999);
     const asked = [], store = { fetch: async (u, i) => { asked.push([u, i.method]); return Response.json({ ok: true }); } };
     await assert.rejects(vs.deleteVideo(2, id('e'), store), e => e.status === 404);
     await assert.rejects(vs.deleteVideo(1, 'bad', store), e => e.status === 400);

@@ -7,11 +7,20 @@ import { db } from "@/lib/db";
 import { mediaVideos } from "@/lib/db/schema";
 import { AuthError } from "@/lib/auth";
 import { createUploadLink } from "@/lib/media-store";
+import { sha256Hex } from "@/lib/ext-auth";
 import { MAX_VIDEO_BYTES, PART_BYTES, VIDEO_ID_RE } from "../../workers/video-store/limits.js";
 
-export const MAX_VIDEO_MB = MAX_VIDEO_BYTES / 1024 / 1024;
+export const MAX_VIDEO_GB = MAX_VIDEO_BYTES / 1024 ** 3;
 const now = () => Math.floor(Date.now() / 1000);
 const videoUrl = (origin: string, id: string) => `${origin.replace(/\/+$/, "")}/api/video/${id}.mp4`;
+
+/** Where the browser sends the parts of one video (src/lib/video-upload.ts adds &size=…&part=…). */
+export async function createBrowserUpload(owner: number, origin: string) {
+  const { token } = await createUploadLink(owner, origin);
+  // The id the Worker will give this video: lets the browser free the space when an upload is cancelled.
+  const id = Buffer.from(await sha256Hex(`${token}:web`), "hex").toString("base64url");
+  return { id, uploadUrl: `/api/video?t=${token}&u=web`, partBytes: PART_BYTES, maxBytes: MAX_VIDEO_BYTES };
+}
 
 /** A shell command (bash) that uploads one video in 32 MB parts, good for 2 hours and many files. */
 export async function createVideoUploadLink(owner: number, origin: string) {

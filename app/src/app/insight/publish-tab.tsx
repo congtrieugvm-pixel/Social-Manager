@@ -5,8 +5,9 @@ import { useMemo, useRef, useState } from "react";
 import { CalendarClock, CheckCircle2, ExternalLink, Image as ImageIcon, Link2, Loader2, Send, Upload, Video, X, XCircle } from "lucide-react";
 import { confirmDialog, notify } from "@/app/_components/notify";
 import { uploadImage, type UploadedImage } from "@/lib/image-upload";
+import { VideoPicker } from "./video-picker";
 
-// Insight "Đăng bài": one post (text, link, photos — uploaded or by URL — or a video by URL), now or scheduled, on many
+// Insight "Đăng bài": one post (text, link, photos or a video — uploaded or by URL), now or scheduled, on many
 // Pages at once. Each Page posts through a saved token that manages it (server picks; a token
 // without permission is skipped). Sent once per Page — an unclear failure is shown, not retried.
 
@@ -27,6 +28,7 @@ export function PublishTab({ pages, groups, assignments, tokens }: { pages: Page
   const [dragOver, setDragOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const [video, setVideo] = useState("");
+  const [videoBusy, setVideoBusy] = useState(false);
   const [when, setWhen] = useState<"now" | "at">("now");
   const [at, setAt] = useState(() => localInput(new Date(Date.now() + 60 * 60000)));
   const [group, setGroup] = useState<number | "all" | "none">("all");
@@ -53,10 +55,11 @@ export function PublishTab({ pages, groups, assignments, tokens }: { pages: Page
   const scheduledAt = when === "at" ? Math.floor(new Date(at).getTime() / 1000) : null;
   const problem =
     !picked.size ? "Chọn ít nhất một Trang"
+    : media === "video" && videoBusy ? "Đang tải video lên…"
     : !message.trim() && !link.trim() && !imageList.length && !(media === "video" && video.trim()) ? "Nhập nội dung, link, ảnh hoặc video"
     : uploading ? "Đang tải ảnh lên…"
     : imageList.length > 10 ? "Tối đa 10 ảnh mỗi bài"
-    : media === "video" && !video.trim() ? "Dán link video"
+    : media === "video" && !video.trim() ? "Chọn video hoặc dán link video"
     : scheduledAt !== null && (scheduledAt < Date.now() / 1000 + 600 || scheduledAt > Date.now() / 1000 + 30 * 86400) ? "Giờ hẹn phải sau ít nhất 10 phút và trong vòng 30 ngày"
     : null;
 
@@ -170,8 +173,8 @@ export function PublishTab({ pages, groups, assignments, tokens }: { pages: Page
             <textarea className="input" rows={2} value={images} onChange={(e) => setImages(e.target.value)} placeholder={"https://…/anh1.jpg\nhttps://…/anh2.jpg"} />
           </label>
         </div>}
-        {media === "video" && <label style={{ display: "grid", gap: 6, fontSize: 12, color: "var(--muted)" }}>Link video công khai (Facebook tự tải về, MP4)
-          <input className="input" value={video} onChange={(e) => setVideo(e.target.value)} placeholder="https://…/video.mp4" /></label>}
+        {/* Stays mounted, so switching to another tab does not lose an upload under way. */}
+        <div hidden={media !== "video"}><VideoPicker value={video} onChange={setVideo} onBusy={setVideoBusy} /></div>
         <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", fontSize: 13 }}>
           <label style={{ display: "flex", gap: 6, alignItems: "center" }}><input type="radio" checked={when === "now"} onChange={() => setWhen("now")} /> Đăng ngay</label>
           <label style={{ display: "flex", gap: 6, alignItems: "center" }}><input type="radio" checked={when === "at"} onChange={() => setWhen("at")} /><CalendarClock size={14} aria-hidden="true" /> Hẹn giờ</label>
@@ -184,7 +187,7 @@ export function PublishTab({ pages, groups, assignments, tokens }: { pages: Page
           </button>
           {problem && !running && <small style={{ color: "var(--muted)" }}>{problem}</small>}
         </div>
-        <small style={{ color: "var(--muted)", lineHeight: 1.6 }}>Ảnh tải lên được giữ 48 giờ (đủ cho cả bài hẹn giờ — Facebook lấy ảnh ngay khi hẹn). Link ảnh / video phải là link công khai Facebook tải được. Bài hẹn giờ hiện ở tab <b>Nội dung › Đã lên lịch</b>. Mỗi Trang chỉ gửi 1 lần — nếu báo lỗi không rõ, kiểm tra Trang trước khi đăng lại để tránh trùng.</small>
+        <small style={{ color: "var(--muted)", lineHeight: 1.6 }}>Ảnh và video tải lên được giữ 48 giờ (đủ cho cả bài hẹn giờ — Facebook lấy file ngay khi hẹn). Link ảnh / video phải là link công khai Facebook tải được. Bài hẹn giờ hiện ở tab <b>Nội dung › Đã lên lịch</b>. Mỗi Trang chỉ gửi 1 lần — nếu báo lỗi không rõ, kiểm tra Trang trước khi đăng lại để tránh trùng.</small>
         {resultRows.length > 0 && <div style={{ borderTop: "1px solid var(--line)", paddingTop: 10, display: "grid", gap: 6 }}>
           <b style={{ fontSize: 13 }}>Kết quả</b>
           {resultRows.map(([pageId, r]) => (

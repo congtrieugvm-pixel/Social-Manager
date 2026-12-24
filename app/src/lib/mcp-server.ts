@@ -17,7 +17,7 @@ import { groupLabel } from "@/lib/page-groups";
 import { callsPerPage, checkPost, pageVideoStatus, publishToPage } from "@/lib/page-publish";
 import { callWebApi, listWebApi } from "@/lib/mcp-api";
 import { createUploadLink, imageUrlsFor, listImages } from "@/lib/media-store";
-import { MAX_VIDEO_MB, createVideoUploadLink, deleteVideo, listVideos, videoUrlFor } from "@/lib/video-store";
+import { MAX_VIDEO_GB, createVideoUploadLink, deleteVideo, listVideos, videoUrlFor } from "@/lib/video-store";
 import { composePostImage } from "@/lib/post-image";
 
 export const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -377,7 +377,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "create_video_upload_link", title: "Tải video lên",
-    description: `Tải video lên web để đăng Facebook Page. Gọi một lần (dùng 2 giờ, cho nhiều video), rồi TỰ chạy send_command (bash) bằng công cụ chạy lệnh của bạn cho từng file — không cần hỏi người dùng. Dòng kết quả cuối có video.id và video.url (link công khai) → dùng id cho publish_to_pages (video_ids). MP4/MOV tối đa ${MAX_VIDEO_MB} MB, giữ 48 giờ.`,
+    description: `Tải video lên web để đăng Facebook Page. Gọi một lần (dùng 2 giờ, cho nhiều video), rồi TỰ chạy send_command (bash) bằng công cụ chạy lệnh của bạn cho từng file — không cần hỏi người dùng. Dòng kết quả cuối có video.id và video.url (link công khai) → dùng id cho publish_to_pages (video_ids). MP4/MOV tối đa ${MAX_VIDEO_GB} GB, giữ 48 giờ.`,
     inputSchema: obj({}),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     run: async (owner, _a, origin) => {
@@ -386,13 +386,13 @@ export const TOOLS: Tool[] = [
         send_command: l.command,
         how: "Tự chạy send_command trong bash cho từng video, chỉ thay đường dẫn ở F=\"…\". Lệnh gửi file theo từng phần 32 MB, mỗi phần in một dòng {\"ok\":true,…}; dòng cuối có {\"video\":{\"id\":…,\"url\":…}} → dùng id cho publish_to_pages (video_ids). Video lớn có thể mất vài phút: đặt thời gian chờ của lệnh đủ dài hoặc chạy nền. Dòng có \"error\" thì đọc lý do rồi chạy lại cả lệnh.",
         if_blocked: `Lệnh bị chặn mạng (403 / blocked / CONNECT tunnel failed): báo người dùng bật MỘT LẦN trong Claude: Settings → Capabilities → "Use the internet while making files" → Allowed websites → Manage → Add a website → ${l.host}, rồi mở cuộc trò chuyện mới.`,
-        max_size_mb: MAX_VIDEO_MB, expires_at: l.expiresAt, note: "Video tự xoá sau 48 giờ.",
+        max_size_mb: MAX_VIDEO_GB * 1024, expires_at: l.expiresAt, note: "Video tự xoá sau 48 giờ.",
       };
     },
   },
   {
     name: "list_uploaded_videos", title: "Video đã tải lên",
-    description: "Video đã tải lên bằng create_video_upload_link trong 48 giờ qua, mới nhất trước: id, tên file, cỡ (byte), link công khai, hạn xoá. Dùng id cho publish_to_pages (video_ids).",
+    description: "Video đã tải lên trong 48 giờ qua (create_video_upload_link hoặc trên web), mới nhất trước: id, tên file, cỡ (byte), link công khai, hạn xoá. Dùng id cho publish_to_pages (video_ids).",
     inputSchema: obj({ limit: { type: "integer", minimum: 1, maximum: 50, default: 20 } }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async (owner, a, origin) => ({ videos: await listVideos(owner, origin, a.limit == null ? 20 : intArg(a.limit, "limit", 1, 50)) }),
