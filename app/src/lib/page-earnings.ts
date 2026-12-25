@@ -14,7 +14,7 @@
 //     ("reel"), rounded to cents. When Graph refuses the split the totals are still returned.
 
 import { graphBatch, isAbuseError, parseGraphError, type BatchItemResult } from "@/lib/facebook";
-import { dayOf, isInvalidMetric, pacificDate, shiftDay, withPageToken, type ReachCandidate } from "@/lib/page-reach";
+import { dayOf, fetchPageBatch, isInvalidMetric, pacificDate, shiftDay, withPageToken, type ReachCandidate } from "@/lib/page-reach";
 
 export const MAX_EARNING_DAYS = 90;
 const DEFAULT_DAYS = 28;
@@ -99,12 +99,10 @@ function sourcesOf(rows: Row[], currency: string | null): Map<string, number> | 
   return out.size ? out : null;
 }
 
-export function buildEarnings(
-  [main, split, approx]: BatchItemResult<Insights>[],
-  range: EarningsRange,
-): Omit<PageEarnings, "ok" | "via"> {
-  const notes: string[] = [];
-  const byDay = new Map<string, number>();
+/** content_monetization_earnings per day, and whatever makes the sum incomplete. */
+function readDays(main: BatchItemResult<Insights>, range: EarningsRange) {
+  const problems: string[] = [];
+  const byDay = new Map<string, number>(); // date → micros
   const currencies = new Set<string>();
   let unreadable: unknown;
   for (const v of rowsOf(main, range)) {
@@ -113,12 +111,19 @@ export function buildEarnings(
     if (m.currency) currencies.add(m.currency);
     byDay.set(v.date, m.micros);
   }
-  if (!main.ok) notes.push(`Facebook không trả thu nhập kiếm tiền nội dung cho Trang này: ${parseGraphError(main.error).message}`);
-  if (unreadable !== undefined) notes.push(`Có ngày Facebook trả số ở dạng lạ, không tính vào tổng: ${JSON.stringify(unreadable).slice(0, 200)}`);
+  if (!main.ok) problems.push(`Facebook không trả thu nhập kiếm tiền nội dung cho Trang này: ${parseGraphError(main.error).message}`);
+  if (unreadable !== undefined) problems.push(`Có ngày Facebook trả số ở dạng lạ, không tính vào tổng: ${JSON.stringify(unreadable).slice(0, 200)}`);
   const mixed = currencies.size > 1;
-  if (mixed) notes.push(`Có nhiều loại tiền (${[...currencies].join(", ")}) nên không cộng tổng`);
-  const currency = currencies.size === 1 ? [...currencies][0] : null;
+  if (mixed) problems.push(`Có nhiều loại tiền (${[...currencies].join(", ")}) nên không cộng tổng`);
+  return { byDay, mixed, currency: currencies.size === 1 ? [...currencies][0] : null, problems };
+}
 
+export function buildEarnings(
+  [main, split, approx]: BatchItemResult<Insights>[],
+  range: EarningsRange,
+): Omit<PageEarnings, "ok" | "via"> {
+  const { byDay, mixed, currency, problems } = readDays(main, range);
+  const notes = [...problems];
   const daily: PageEarnings["daily"] = [];
   for (let d = range.from; d <= range.to; d = shiftDay(d, 1)) {
     const micros = byDay.get(d);
@@ -151,12 +156,40 @@ export function buildEarnings(
   };
 }
 
+// One day of slack on both sides (92 days at most); rowsOf() keeps only the asked days.
+const at = (date: string, hours: number) => Date.parse(`${date}T00:00:00Z`) / 1000 + hours * 3600;
+const metricPath = (pageId: string, metric: string, range: EarningsRange) =>
+  `/${pageId}/insights?metric=${metric}&period=day&since=${at(range.from, -4)}&until=${at(range.to, 68)}`;
+
+/** What the "Thu nhập" tab keeps per page: 90 days, so any range inside them needs no new call. */
+export interface EarningsDays {
+  from: string;
+  to: string;
+  currency: string | null;
+  /** Only the days that earned something. */
+  days: Record<string, number>;
+  /** Facebook answered no day at all, or part of the answer could not be used. */
+  problem: string | null;
+}
+
+/** The last 90 days of up to 50 pages with one Graph Batch call (see fetchPageBatch). */
+export function fetchEarningsDays(items: Array<{ pageId: string; candidates: ReachCandidate[] }>, now: Date = new Date()) {
+  const range = earningsRange({ days: MAX_EARNING_DAYS }, now);
+  return fetchPageBatch<EarningsDays>(items, (id) => metricPath(id, "content_monetization_earnings", range), (data) => {
+    const d = readDays({ ok: true, data: data as Insights }, range);
+    const problems = d.byDay.size || d.problems.length ? d.problems : ["Facebook không trả số nào cho Trang này"];
+    return {
+      ...range, currency: d.currency,
+      days: d.mixed ? {} : Object.fromEntries([...d.byDay].filter(([, v]) => v !== 0).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, v / MICRO])),
+      problem: problems.join(". ") || null,
+    };
+  });
+}
+
 /** One Graph Batch call per page (plus one to get the Page token when it is not cached). */
 export async function fetchPageEarnings(pageId: string, candidates: ReachCandidate[], range: EarningsRange): Promise<EarningsResult> {
   if (!candidates.length) return { ok: false, error: "Không có token nào của bạn quản lý Trang này (mở Insight để đọc lại danh sách Trang)" };
-  // One day of slack on both sides (92 days at most); rowsOf() keeps only the asked days.
-  const at = (date: string, hours: number) => Date.parse(`${date}T00:00:00Z`) / 1000 + hours * 3600;
-  const path = (metric: string) => `/${pageId}/insights?metric=${metric}&period=day&since=${at(range.from, -4)}&until=${at(range.to, 68)}`;
+  const path = (metric: string) => metricPath(pageId, metric, range);
   try {
     const r = await withPageToken(pageId, candidates, async (token) => {
       const items = await graphBatch<Insights>([

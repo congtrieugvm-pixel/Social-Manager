@@ -13,12 +13,14 @@ export function ddmm(date: string): string {
 
 const fmt = (n: number) => n.toLocaleString("vi-VN");
 
-// Compact line chart of daily reach. Fixed pixel height (it used to scale
+// Compact line chart of a daily number (reach, earnings). Fixed pixel height (it used to scale
 // with the width — ~450px tall on a wide screen); the width is measured so
 // text never stretches. One series → one color (--accent), no legend; the
 // section title names it. Hover: crosshair + marker + tooltip; nulls (day
 // not published yet) break the line.
-export function LineChart({ points, height = 120 }: { points: DayPoint[]; height?: number }) {
+export function LineChart({ points, height = 120, label = "Biểu đồ reach theo ngày", format = fmt, unit = " reach" }: {
+  points: DayPoint[]; height?: number; label?: string; format?: (n: number) => string; unit?: string;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [hover, setHover] = useState<number | null>(null);
@@ -79,7 +81,7 @@ export function LineChart({ points, height = 120 }: { points: DayPoint[]; height
           width={W}
           height={H}
           role="img"
-          aria-label="Biểu đồ reach theo ngày"
+          aria-label={label}
           style={{ display: "block", overflow: "visible" }}
           onMouseMove={onMove}
           onMouseLeave={() => setHover(null)}
@@ -97,11 +99,11 @@ export function LineChart({ points, height = 120 }: { points: DayPoint[]; height
               fontSize={10}
               fontFamily="var(--font-mono)"
             >
-              {fmt(max)}
+              {format(max)}
             </text>
           )}
           {points.map((p, i) =>
-            i % every === 0 || i === n - 1 ? (
+            i === n - 1 || (i % every === 0 && n - 1 - i >= every) ? (
               <text
                 key={p.date}
                 x={x(i)}
@@ -145,7 +147,7 @@ export function LineChart({ points, height = 120 }: { points: DayPoint[]; height
         >
           <div style={{ color: "var(--muted)" }}>{ddmm(hovered.date)}</div>
           <div style={{ fontVariantNumeric: "tabular-nums" }}>
-            {hovered.value === null ? "Chưa có số" : `${fmt(hovered.value)} reach`}
+            {hovered.value === null ? "Chưa có số" : `${format(hovered.value)}${unit}`}
           </div>
         </div>
       )}

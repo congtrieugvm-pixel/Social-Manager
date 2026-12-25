@@ -1471,6 +1471,32 @@ a.btn {
   flex-wrap: wrap;
 }
 
+/* Insight · Thu nhập */
+.earn-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+.earn-tools select.input { width: auto; max-width: 240px; padding: 4px 28px 4px 8px; font-size: 12px; }
+.earn-dates { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.earn-dates .input { width: auto; padding: 4px 8px; font-size: 12px; }
+.earn-search { flex: 1 1 200px; max-width: 300px; }
+.earn-updated { margin-left: auto; font-size: 11px; color: var(--muted); }
+.earn-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.earn-kpis .kpi { min-width: 0; }
+.earn-kpis .kpi-num.insight-num { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 900px) { .earn-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.earn-sort, .earn-name, .earn-card-head { background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; }
+.earn-name { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); text-align: left; }
+.earn-open { transform: rotate(180deg); }
+.earn-detail { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px 32px; padding: 8px 4px 12px; font-size: 13px; color: var(--muted); }
+.earn-detail p { margin: 6px 0 0; }
+.earn-detail .earn-problem { color: var(--danger); overflow-wrap: anywhere; }
+.earn-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.earn-list li { display: flex; justify-content: space-between; gap: 16px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.earn-list b { color: var(--ink); font-weight: 500; }
+.earn-days { max-height: 260px; overflow: auto; }
+.earn-card { background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 4px 12px 10px; }
+.earn-card-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; text-align: left; color: var(--ink); }
+.earn-card-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.earn-card-meta { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
+
 /* =======================  Bookmark Key (YouTube)  ======================= */
 .yt-alert { display: flex; justify-content: space-between; align-items: center; gap: 12px; color: var(--danger); border-color: rgba(248, 81, 73, 0.35); margin-bottom: 14px; padding: 12px 16px; }
 .yt-add { margin-bottom: 14px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }

@@ -950,7 +950,15 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     const fail = (code, message, sub) => ({ code: 400, body: JSON.stringify({ error: { code, message, error_subcode: sub } }) });
     const realFetch = global.fetch, urls = [], used = [];
     let answer; // page token → the three batch items
+    const realSaveCheck = async () => {
+      const sn = load('src/lib/insight-snapshots.ts');
+      await sn.saveSnapshots(1, 'earnings', [{ key: '1', data: { days: { '2026-12-20': 1.5 } } }]);
+      assert.equal((await realSnap(1, 'earnings'))['1'].data.days['2026-12-20'], 1.5);
+      assert.deepEqual(await realSnap(2, 'earnings'), {}, 'another user');
+      await sn.deleteSnapshot(1, 'earnings', '1');
+    };
     global.fetch = async (url, init) => {
+      if (init?.method !== 'POST' && String(url).includes('/insights?')) return Response.json({ error: { code: 100, message: 'must be a valid insights metric' } }, { status: 400 });
       if (init?.method !== 'POST') return Response.json({ access_token: `P-${new URL(url).searchParams.get('access_token')}` });
       const f = new URLSearchParams(init.body), batch = JSON.parse(f.get('batch'));
       assert.ok(batch.every(b => b.method === 'GET'), 'reads only');
@@ -1005,6 +1013,19 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
       answer = () => [fail(4, 'limit'), ok(), ok()];
       assert.match((await get()).error, /giới hạn/);
       assert.equal((await get([])).ok, false);
+
+      // The "Thu nhập" tab: 90 days of many pages in one Graph call, only days that earned something.
+      pr.resetReachState(); urls.length = 0; used.length = 0;
+      const one = realAnswer => { answer = () => urls.slice(-realAnswer.length).map((_, i) => realAnswer[i]); };
+      const pageTok = i => ({ tokenId: 950 + i, token: `P${i}`, label: `T${i}`, kind: 'page', fbId: String(i) });
+      one([ok([{ value: usd(0), end_time: end(20) }, ...rows.slice(1, 3)]), ok(), ok([{ value: 'x', end_time: end(21) }]), fail(100, 'must be a valid insights metric')]);
+      const many = await e.fetchEarningsDays([1, 2, 3, 4].map(i => ({ pageId: String(i), candidates: [pageTok(i)] })).concat({ pageId: '5', candidates: [] }), now);
+      assert.deepEqual(many['1'], { from: '2026-09-26', to: '2026-12-24', currency: 'USD', days: { '2026-12-20': 1.5, '2026-12-21': 0.25 }, problem: null });
+      assert.match(many['2'].problem, /không trả số nào/); assert.match(many['3'].problem, /dạng lạ/);
+      assert.match(many['4'].error, /#100/); assert.match(many['5'].error, /Không có token/);
+      assert.equal(used.length, 1); assert.equal(urls.length, 4);
+      const lw = new URLSearchParams(urls[0].split('?')[1]); assert.ok(+lw.get('until') - lw.get('since') <= 93 * 86400);
+      await realSaveCheck();
 
       // The tool: only the caller's own pages and tokens; bad input is refused before any call.
       pr.resetReachState();
