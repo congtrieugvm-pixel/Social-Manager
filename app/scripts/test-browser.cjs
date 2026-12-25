@@ -933,6 +933,90 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
       assert.equal(v.length, 1); assert.ok(decodeURIComponent(v[0].join(' ')).includes(`${origin}/api/video/${id('a')}.mp4`));
     } finally { global.fetch = realFetch; load('src/lib/insight-snapshots.ts').loadSnapshots = realSnap; load('src/lib/insight-tokens.ts').loadCandidates = realCand; }
   });
+  await test('Thu nhập Trang: day range, sums, sources, odd answers, token fallback, MCP tool', async () => {
+    const e = load('src/lib/page-earnings.ts'), m = load('src/lib/mcp-server.ts'), pr = load('src/lib/page-reach.ts');
+    const now = new Date('2026-12-25T05:00:00Z'); // still 24/12 in Pacific time
+    assert.deepEqual(e.earningsRange({}, now), { from: '2026-11-27', to: '2026-12-24' });
+    assert.deepEqual(e.earningsRange({ days: '1' }, now), { from: '2026-12-24', to: '2026-12-24' });
+    assert.deepEqual(e.earningsRange({ from: '2026-12-01', to: '2027-05-01' }, now), { from: '2026-12-01', to: '2026-12-24' });
+    assert.equal(e.earningsRange({ from: '2026-09-26' }, now).to, '2026-12-24', 'exactly 90 days');
+    for (const q of [{ days: 0 }, { days: 91 }, { days: 1.5 }, { days: 'x' }, { from: '2026-09-25' }, { from: '2026-02-30' }, { to: '2026-12-01' }, { from: '2026-12-10', to: '2026-12-01' }, { from: '2026-12-26' }, { days: 7, from: '2026-12-01' }])
+      assert.throws(() => e.earningsRange(q, now), e.EarningsInputError, JSON.stringify(q));
+
+    const range = { from: '2026-12-20', to: '2026-12-22' };
+    const usd = n => ({ currency: 'USD', microAmount: n });
+    const end = d => `2026-12-${d}T08:00:00+0000`; // midnight Pacific closing day d-1
+    const ok = values => ({ code: 200, body: JSON.stringify({ data: values ? [{ values }] : [] }) });
+    const fail = (code, message, sub) => ({ code: 400, body: JSON.stringify({ error: { code, message, error_subcode: sub } }) });
+    const realFetch = global.fetch, urls = [], used = [];
+    let answer; // page token → the three batch items
+    global.fetch = async (url, init) => {
+      if (init?.method !== 'POST') return Response.json({ access_token: `P-${new URL(url).searchParams.get('access_token')}` });
+      const f = new URLSearchParams(init.body), batch = JSON.parse(f.get('batch'));
+      assert.ok(batch.every(b => b.method === 'GET'), 'reads only');
+      urls.push(...batch.map(b => b.relative_url)); used.push(f.get('access_token'));
+      return Response.json(answer(f.get('access_token')));
+    };
+    const cand = id => ({ tokenId: id, token: `U${id}`, label: `T${id}`, kind: 'user', fbId: null });
+    const get = (ids = [901]) => e.fetchPageEarnings('111', ids.map(cand), range);
+    const snaps = load('src/lib/insight-snapshots.ts'), toks = load('src/lib/insight-tokens.ts'), realSnap = snaps.loadSnapshots, realCand = toks.loadCandidates;
+    try {
+      pr.resetReachState();
+      // 19/12 and 23/12 are outside the range; 22/12 is not published yet.
+      const rows = [{ value: usd(9e6), end_time: end(20) }, { value: usd(1500000), end_time: end(21) }, { value: usd(250000), end_time: end(22) }, { value: usd(9e6), end_time: end(24) }];
+      answer = () => [ok(rows), ok([{ value: usd(1000000), earning_source: 'reels', end_time: end(21) }, { value: usd(250000), earning_source: 'reels', end_time: end(22) }, { value: usd(500000), earning_source: 'photos', end_time: end(21) }]), ok([{ value: 12, end_time: end(21) }, { value: 3, end_time: end(22) }])];
+      const r = await get();
+      assert.equal(r.ok, true); assert.equal(r.total, 1.75); assert.equal(r.currency, 'USD'); assert.equal(r.via, 'T901');
+      assert.deepEqual(r.daily, [{ date: '2026-12-20', amount: 1.5 }, { date: '2026-12-21', amount: 0.25 }, { date: '2026-12-22', amount: null }]);
+      assert.deepEqual(r.bySource, { reels: 1.25, photos: 0.5 });
+      assert.deepEqual([r.approximate.total, r.approximate.unit], [15, null]);
+      assert.equal(urls.length, 3); assert.match(urls[1], /breakdown=earning_source/);
+      const w = new URLSearchParams(urls[0].split('?')[1]);
+      assert.ok(+w.get('since') > Date.parse(end(20)) / 1000 && +w.get('since') < Date.parse(end(21)) / 1000 && +w.get('until') > Date.parse(end(23)) / 1000);
+
+      // One object per day keyed by source; a refused split keeps the total.
+      answer = () => [ok(rows), ok([{ value: { reels: usd(1500000) }, end_time: end(21) }]), fail(100, 'bad metric')];
+      const keyed = await get(); assert.deepEqual(keyed.bySource, { reels: 1.5 }); assert.equal(keyed.approximate, null);
+      answer = () => [ok(rows), fail(100, 'bad breakdown'), ok()];
+      const noSplit = await get(); assert.equal(noSplit.total, 1.75); assert.equal(noSplit.bySource, null);
+
+      // Zero, nothing at all, unknown shape, two currencies, metric refused: never a made-up amount.
+      answer = () => [ok([{ value: usd(0), end_time: end(21) }]), ok(), ok()];
+      const zero = await get(); assert.equal(zero.total, 0); assert.match(zero.notes.join(), /chưa biết Trang đã bật/);
+      answer = () => [ok(), ok(), ok()];
+      const none = await get(); assert.equal(none.total, null); assert.equal(none.daysWithData, 0);
+      answer = () => [ok([{ value: 7, end_time: end(21) }, { value: usd(1e6), end_time: end(22) }]), ok(), ok()];
+      const odd = await get(); assert.equal(odd.total, 1); assert.equal(odd.daily[0].amount, null); assert.match(odd.notes.join(), /dạng lạ/);
+      answer = () => [ok([{ value: usd(1e6), end_time: end(21) }, { value: { currency: 'EUR', microAmount: 1e6 }, end_time: end(22) }]), ok(), ok()];
+      const two = await get(); assert.equal(two.total, null); assert.equal(two.currency, null); assert.match(two.notes.join(), /USD, EUR/);
+      answer = () => [fail(100, 'must be a valid insights metric'), fail(100, 'x'), ok([{ value: 4, end_time: end(21) }])];
+      const refused = await get(); assert.equal(refused.total, null); assert.equal(refused.approximate.total, 4); assert.match(refused.notes.join(), /không trả thu nhập/);
+
+      // The first token lacks the permission → the second one answers; nobody has it → an error.
+      pr.resetReachState(); used.length = 0;
+      answer = t => (t === 'P-U901' ? [fail(200, 'no perm'), fail(200, 'no perm'), fail(200, 'no perm')] : [ok(rows), ok(), ok()]);
+      assert.equal((await get([901, 902])).via, 'T902'); assert.deepEqual(used, ['P-U901', 'P-U902']);
+      answer = () => [fail(200, 'no perm'), ok(), ok()];
+      const denied = await get(); assert.equal(denied.ok, false); assert.match(denied.error, /thiếu quyền/);
+      answer = () => [fail(4, 'limit'), ok(), ok()];
+      assert.match((await get()).error, /giới hạn/);
+      assert.equal((await get([])).ok, false);
+
+      // The tool: only the caller's own pages and tokens; bad input is refused before any call.
+      pr.resetReachState();
+      answer = () => [ok(rows), ok(), ok()];
+      snaps.loadSnapshots = async o => (o === 1 ? { 't:901': { data: [{ id: '111' }] } } : {});
+      toks.loadCandidates = async (_o, ids) => ids.map(cand);
+      const tool = async (owner, args) => (await m.handleRpc(owner, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_page_earnings', arguments: args } }, 'https://site.test')).result;
+      const got = (await tool(1, { page_ids: ['111', '222'], from: range.from, to: range.to })).structuredContent;
+      assert.equal(got.results['111'].total, 1.75); assert.equal(got.results['222'].ok, false); assert.equal(got.timezone, 'America/Los_Angeles');
+      const before = used.length;
+      assert.equal((await tool(2, { page_ids: ['111'] })).structuredContent.results['111'].ok, false, 'another user');
+      for (const args of [{}, { page_ids: [] }, { page_ids: ['abc'] }, { page_ids: ['111'], days: 500 }, { page_ids: ['111'], from: 'x' }, { page_ids: Array.from({ length: 11 }, (_, i) => `${i + 1}`) }])
+        assert.equal((await tool(1, args)).isError, true, JSON.stringify(args));
+      assert.equal(used.length, before);
+    } finally { global.fetch = realFetch; snaps.loadSnapshots = realSnap; toks.loadCandidates = realCand; pr.resetReachState(); }
+  });
   await test('delete uploaded video: owner only, waits until Facebook has the file on every Page', async () => {
     const m = load('src/lib/mcp-server.ts'), vs = load('src/lib/video-store.ts'), pp = load('src/lib/page-publish.ts');
     const id = c => c.repeat(43), t = Math.floor(Date.now() / 1000);

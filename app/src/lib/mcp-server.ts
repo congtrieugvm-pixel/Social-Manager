@@ -15,6 +15,7 @@ import { loadSnapshots } from "@/lib/insight-snapshots";
 import { loadCandidates } from "@/lib/insight-tokens";
 import { groupLabel } from "@/lib/page-groups";
 import { MAX_LABELS, callsPerPage, checkPost, pageVideoStatus, publishToPage, setAiLabel } from "@/lib/page-publish";
+import { EarningsInputError, MAX_EARNING_DAYS, earningsRange, fetchPageEarnings } from "@/lib/page-earnings";
 import { callWebApi, listWebApi } from "@/lib/mcp-api";
 import { createUploadLink, imageUrlsFor, listImages } from "@/lib/media-store";
 import { MAX_VIDEO_GB, createVideoUploadLink, deleteVideo, listVideos, videoUrlFor } from "@/lib/video-store";
@@ -31,6 +32,7 @@ const INSTRUCTIONS = [
   "Ảnh để đăng: TỰ gửi, không nhờ người dùng tải lại và không hỏi xin phép tải ảnh. Có công cụ chạy lệnh (Cowork, Claude Code, chạy mã trong chat) thì gọi create_image_upload_link một lần rồi chạy lệnh trong send_command cho từng file ảnh; kết quả trả image.id → publish_to_pages với image_ids (đúng thứ tự người dùng muốn). Chỉ khi không có công cụ chạy lệnh, không có file, hoặc mạng bị chặn mới đưa upload_page cho người dùng.",
   "Video để đăng lên Facebook Page: TỰ tải lên, không bắt người dùng tải tay và không hỏi xin phép. Gọi create_video_upload_link một lần rồi chạy send_command cho từng file video; kết quả cuối trả video.id → publish_to_pages với video_ids (mỗi bài 1 video; nhiều video thì gọi nhiều lần). Video đã tải trong 48 giờ: list_uploaded_videos, không tải lại. Đã đăng / hẹn giờ xong ở mọi Trang cần đăng: gọi delete_uploaded_video kèm posts để trả chỗ trong kho; báo Facebook chưa lấy xong thì đợi vài phút rồi gọi lại, không bỏ posts.",
   "Bài có video/ảnh làm bằng AI: publish_to_pages với ai_label: true để gắn nhãn AI của Facebook. Bài vẫn được đăng kể cả khi chưa gắn được nhãn: xem aiLabel trong kết quả từng Trang; pending = true thì đợi vài phút rồi gọi set_ai_label (KHÔNG đăng lại bài).",
+  "Thu nhập kiếm tiền nội dung của Trang (số tiền, theo ngày, theo nguồn): get_page_earnings. Chỉ đọc. Nói rõ đây là số ước tính của Meta; tổng 0 không chứng minh Trang đã bật hay chưa bật kiếm tiền; không tự quy đổi approximate ra tiền.",
   "Cần ảnh đăng bài ghép chữ từ ảnh Wikimedia/Flickr: compose_post_image (máy chủ tự tải ảnh, ghép chữ, lưu 48 giờ) → dùng id trả về cho publish_to_pages (image_ids).",
   "Mọi tính năng khác của website (sửa/xóa/nhập/xuất tài khoản TikTok, nhóm, trạng thái, proxy, tài khoản Facebook, token & nhóm Trang, tự bình luận, kênh YouTube, NexLev, quản trị người dùng): list_web_api để xem API → call_web_api để gọi, kết quả giống hệt thao tác trên web.",
   "Trước khi xóa, sửa hàng loạt, chuyển tài khoản, bình luận công khai: nói rõ sẽ làm gì và chờ người dùng đồng ý (đăng bài lên Trang theo yêu cầu thì không cần).",
@@ -315,6 +317,28 @@ export const TOOLS: Tool[] = [
       const inWantedGroup = (g: string) => g === wantGroup || g.startsWith(`${wantGroup} / `) || g.endsWith(` / ${wantGroup}`);
       const list = [...pages.values()].filter((p) => (!term || p.name.toLowerCase().includes(term)) && (!wantGroup || inWantedGroup((p.group ?? "").toLowerCase())));
       return { total: list.length, pages: list.sort((x, y) => x.name.localeCompare(y.name, "vi")) };
+    },
+  },
+  {
+    name: "get_page_earnings", title: "Thu nhập kiếm tiền của Trang",
+    description: "Thu nhập từ kiếm tiền nội dung của Facebook Page: tổng, loại tiền, từng ngày và theo nguồn (reels, ảnh…, khi Facebook có trả). Chỉ đọc. Ngày tính theo giờ Thái Bình Dương như Meta; amount null = Facebook chưa có số ngày đó. Mặc định 28 ngày gần nhất tính cả hôm nay.",
+    inputSchema: obj({
+      page_ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 10, description: "id Trang (list_facebook_pages); tối đa 10 mỗi lần" },
+      days: { type: "integer", minimum: 1, maximum: MAX_EARNING_DAYS, description: `Số ngày gần nhất, tính cả hôm nay (1–${MAX_EARNING_DAYS}). Không dùng cùng from/to` },
+      from: { type: "string", description: "Ngày đầu YYYY-MM-DD" },
+      to: { type: "string", description: "Ngày cuối YYYY-MM-DD, tính cả ngày này. Bỏ trống = hôm nay" },
+    }, ["page_ids"]),
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    run: async (owner, a) => {
+      const pageIds = [...new Set((Array.isArray(a.page_ids) ? a.page_ids : []).map(String))];
+      if (!pageIds.length || !pageIds.every((x) => /^\d+$/.test(x))) bad("page_ids: cần id Trang (list_facebook_pages)");
+      if (pageIds.length > 10) bad("page_ids: tối đa 10 Trang mỗi lần");
+      let range;
+      try { range = earningsRange(a); } catch (e) { if (e instanceof EarningsInputError) return bad(e.message); throw e; }
+      const tokensOf = await tokensForPages(owner, pageIds);
+      const results: Record<string, unknown> = {};
+      for (const id of pageIds) results[id] = await fetchPageEarnings(id, tokensOf(id), range);
+      return { ...range, timezone: "America/Los_Angeles", results };
     },
   },
   {

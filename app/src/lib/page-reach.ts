@@ -117,19 +117,19 @@ export function forgetToken(tokenId: number) {
 // the value covers, so the value's day = end_time minus one day.
 // ---------------------------------------------------------------------------
 
-const pacificDate = new Intl.DateTimeFormat("en-CA", {
+export const pacificDate = new Intl.DateTimeFormat("en-CA", {
   timeZone: "America/Los_Angeles",
   year: "numeric",
   month: "2-digit",
   day: "2-digit",
 });
 
-function dayOf(endTime: string): string {
+export function dayOf(endTime: string): string {
   // −12h instead of −24h stays on the right day across DST switches.
   return pacificDate.format(new Date(new Date(endTime).getTime() - 12 * 3600_000));
 }
 
-function shiftDay(date: string, days: number): string {
+export function shiftDay(date: string, days: number): string {
   const d = new Date(`${date}T12:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
@@ -175,7 +175,7 @@ async function fetchAllPeriods(
   return parseSeries(await graphFetch<InsightResponse>(insightsPath(pageId, metric, now), pageToken));
 }
 
-function isInvalidMetric(e: unknown): boolean {
+export function isInvalidMetric(e: unknown): boolean {
   const info = parseGraphError(e);
   if (info.subcode === 33) return false; // "object does not exist / missing permissions"
   return info.code === 100 || /invalid metric|not a valid insights metric/i.test(info.message);
