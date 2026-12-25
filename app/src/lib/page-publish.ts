@@ -87,15 +87,20 @@ async function publishWith(pageId: string, token: string, p: PagePost): Promise<
 /** Posts per labelling request: up to 4 Graph calls each, under Workers' ~50 per request. */
 export const MAX_LABELS = 8;
 
+/** Is a listed post the one with this id — its own, or that of its photo / video (in the permalink)? */
+export function sameMedia(pageId: string, id: string) {
+  const bare = id.startsWith(`${pageId}_`) ? null : new RegExp(`(?:/(?:reel|videos)/(?:[^/?]+/)?|[?&](?:fbid|v)=)${id}(?!\\d)`);
+  return (p: { id: string; permalink_url?: string }) => p.id === (bare ? `${pageId}_${id}` : id) || !!bare?.test(p.permalink_url ?? "");
+}
+
 /** The "{page}_{post}" id behind what publishing returned. A video (and a scheduled photo) answers
  *  with its own media id, which differs from the post's: the post is the one whose permalink carries
  *  it (/reel/ID, /videos/ID, fbid=ID). null = not listed (yet). */
 async function findPostId(pageId: string, id: string, token: string, scheduled?: boolean): Promise<string | null> {
   if (id.startsWith(`${pageId}_`)) return id;
-  const inLink = new RegExp(`(?:/(?:reel|videos)/(?:[^/?]+/)?|[?&](?:fbid|v)=)${id}(?!\\d)`);
   for (const edge of scheduled === undefined ? ["scheduled_posts", "published_posts"] : [scheduled ? "scheduled_posts" : "published_posts"]) {
     const r = await graphFetch<{ data?: Array<{ id: string; permalink_url?: string }> }>(`/${pageId}/${edge}?fields=id,permalink_url&limit=100`, token);
-    const hit = r.data?.find((p) => p.id === `${pageId}_${id}` || inLink.test(p.permalink_url ?? ""));
+    const hit = r.data?.find(sameMedia(pageId, id));
     if (hit) return hit.id;
   }
   return null;
@@ -137,8 +142,8 @@ async function labelNew(token: string, pageId: string, id: string, p: PagePost):
   } catch (e) { return labelError(e); }
 }
 
-const isPermission = (e: unknown) => { const i = parseGraphError(e); return i.kind === "permission" || (i.code === 100 && i.subcode === 33) || i.code === 200 || i.code === 10; };
-const isTokenDead = (e: unknown) => { const k = parseGraphError(e).kind; return k === "invalid" || k === "expired"; };
+export const isPermission = (e: unknown) => { const i = parseGraphError(e); return i.kind === "permission" || (i.code === 100 && i.subcode === 33) || i.code === 200 || i.code === 10; };
+export const isTokenDead = (e: unknown) => { const k = parseGraphError(e).kind; return k === "invalid" || k === "expired"; };
 
 /** Publish on one Page, trying the tokens that manage it; the first one with permission posts. */
 export async function publishToPage(pageId: string, candidates: ReachCandidate[], p: PagePost): Promise<PublishResult> {

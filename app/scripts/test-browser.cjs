@@ -761,6 +761,69 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
       assert.equal((await pp.setAiLabel('501', '777_3', true, [cand(951)])).ok, false); assert.equal(calls.length, 0);
     } finally { global.fetch = realFetch; }
   });
+  await test('Xoá bài trên Trang: scheduled only by default, by post or photo id, token fallback, snapshot updated, web + MCP', async () => {
+    const pd = load('src/lib/page-post-delete.ts'), snap = load('src/lib/insight-snapshots.ts');
+    const realFetch = global.fetch; const calls = [];
+    const at = 1798300800;
+    let scheduled, reply, status, page2 = null;
+    const reset = () => {
+      scheduled = [{ id: '601_10', message: 'Tập 9', permalink_url: 'https://www.facebook.com/photo.php?fbid=10&type=3', scheduled_publish_time: at }, { id: '601_11', message: 'Video tập 9', permalink_url: 'https://www.facebook.com/reel/7777/', scheduled_publish_time: String(at) }];
+      reply = { success: true }; status = 200; calls.length = 0; page2 = null;
+    };
+    global.fetch = async (url, init = {}) => {
+      const u = new URL(url), method = init.method ?? 'GET', token = u.searchParams.get('access_token');
+      calls.push({ method, path: u.pathname.replace(/^\/v[\d.]+/, ''), token });
+      const json = (s, d) => new Response(JSON.stringify(d), { status: s, headers: { 'content-type': 'application/json' } });
+      if (method === 'DELETE') return token === 'PA' ? json(403, { error: { message: 'Permissions error', code: 200 } }) : json(status, reply);
+      if (u.pathname.endsWith('/scheduled_posts')) {
+        if (page2) return u.searchParams.get('after') === 'C2' ? json(200, { data: page2 }) : json(200, { data: scheduled, paging: { next: 'https://x', cursors: { after: 'C2' } } });
+        return json(200, { data: scheduled });
+      }
+      if (u.searchParams.get('fields') === 'access_token') return json(200, { access_token: token === 'UA' ? 'PA' : 'PB' });
+      if (u.pathname.endsWith('/601_99')) return json(200, { id: '601_99', message: 'Bài đã lên' });
+      return json(404, { error: { message: 'none', code: 100 } });
+    };
+    const deletes = () => calls.filter(c => c.method === 'DELETE');
+    const A = { tokenId: 961, label: 'A', kind: 'user', fbId: 'u', token: 'UA' }, B = { tokenId: 962, label: 'B', kind: 'user', fbId: 'u', token: 'UB' };
+    try {
+      reset();
+      assert.deepEqual(await pd.deletePagePost('601', '601_10', [B]), { ok: true, postId: '601_10', scheduled: true, scheduledTime: new Date(at * 1000).toISOString(), message: 'Tập 9' });
+      assert.deepEqual(deletes().map(c => c.path), ['/601_10']);
+      // The video's own id (what publishing returned) finds its post; a token without permission hands over.
+      reset(); assert.equal((await pd.deletePagePost('601', '7777', [A, B])).postId, '601_11'); assert.deepEqual(deletes().map(c => c.token), ['PA', 'PB']);
+      reset(); page2 = [{ id: '601_12' }]; assert.equal((await pd.deletePagePost('601', '601_12', [B])).ok, true);
+      // Already public (or gone): nothing is deleted unless asked for.
+      reset(); const live = await pd.deletePagePost('601', '601_99', [B]); assert.equal(live.ok, false); assert.match(live.error, /danh sách hẹn giờ/); assert.equal(deletes().length, 0);
+      const pub = await pd.deletePagePost('601', '601_99', [B], true); assert.deepEqual([pub.ok, pub.scheduled, pub.message], [true, false, 'Bài đã lên']); assert.equal(deletes().length, 1);
+      reset(); assert.equal((await pd.deletePagePost('601', '99', [B], true)).ok, false); assert.equal(deletes().length, 0);
+      // Wrong ids never reach Facebook; an unconfirmed delete is not reported as done; unclear errors stop.
+      reset(); for (const id of ['602_10', '601_10/x', '', 'abc']) assert.equal((await pd.deletePagePost('601', id, [B])).ok, false); assert.equal(calls.length, 0);
+      reset(); reply = {}; assert.equal((await pd.deletePagePost('601', '601_10', [B])).ok, false);
+      reset(); status = 500; reply = { error: { message: 'unexpected', code: 1 } }; assert.match((await pd.deletePagePost('601', '601_10', [B, B])).error, /#1/); assert.equal(deletes().length, 1);
+      assert.equal((await pd.deletePagePost('601', '601_10', [])).ok, false);
+      // Several: one failure does not stop the rest; the saved list forgets only what was deleted, its age stays.
+      reset(); await snap.saveSnapshots(1, 'posts', [{ key: '601', data: { posts: [{ id: '601_99' }], scheduled: [{ id: '601_10' }, { id: '601_11' }] } }]);
+      sqlite.prepare("UPDATE insight_snapshots SET fetched_at=123 WHERE kind='posts' AND key='601'").run();
+      const many = await pd.deletePagePosts(1, [{ pageId: '601', postId: '601_55' }, { pageId: '601', postId: '601_10' }], () => [B]);
+      assert.deepEqual(many.map(r => r.ok), [false, true]);
+      const kept = (await snap.loadSnapshots(1, 'posts'))['601']; assert.equal(kept.fetchedAt, 123); assert.deepEqual(kept.data, { posts: [{ id: '601_99' }], scheduled: [{ id: '601_11' }] });
+      // MCP and web: the same checks; another user's Page has no token.
+      const m = load('src/lib/mcp-server.ts');
+      const tool = async (owner, name, args) => (await m.handleRpc(owner, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, 'https://site.test')).result;
+      const tools = (await m.handleRpc(1, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).result.tools;
+      assert.equal(tools.find(t => t.name === 'delete_page_posts').annotations.destructiveHint, true); assert.ok(tools.some(t => t.name === 'list_scheduled_posts'));
+      reset();
+      assert.equal((await tool(2, 'delete_page_posts', { posts: [{ page_id: '601', post_id: '601_10' }] })).structuredContent.results[0].ok, false);
+      assert.equal((await tool(1, 'delete_page_posts', { posts: [] })).isError, true);
+      assert.equal((await tool(1, 'delete_page_posts', { posts: Array(11).fill({ page_id: '601', post_id: '601_10' }) })).isError, true);
+      assert.equal((await tool(1, 'delete_page_posts', { posts: [{ page_id: '601', post_id: '601_10' }], published: 'true' })).isError, true);
+      assert.equal((await tool(2, 'list_scheduled_posts', { page_ids: ['601'] })).structuredContent.results['601'].error.length > 0, true);
+      const web = async body => (await tool(1, 'call_web_api', { method: 'POST', path: 'insight/posts-delete', body })).structuredContent;
+      assert.equal((await web({ posts: [{ pageId: '601', postId: '601_10' }] })).status, 400);
+      assert.equal((await web({ posts: [{ pageId: '601', postId: '601_10', tokens: [999999] }] })).data.results[0].ok, false);
+      assert.equal(deletes().length, 0);
+    } finally { global.fetch = realFetch; }
+  });
   await test('Đăng bài lên Page: checks, token fallback on permission, never posts twice, photos, schedule, MCP tools', async () => {
     const pp = load('src/lib/page-publish.ts');
     const nowSec = Math.floor(Date.now() / 1000);

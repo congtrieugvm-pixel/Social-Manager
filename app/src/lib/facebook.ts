@@ -109,6 +109,19 @@ export async function graphPost<T>(path: string, fields: Record<string, string>,
   return data as T;
 }
 
+/** DELETE a Graph object (e.g. a Page post); errors carry `.graph` like graphFetch. */
+export async function graphDelete<T>(path: string, accessToken: string): Promise<T> {
+  const res = await fetch(`${GRAPH_BASE}${path}?access_token=${encodeURIComponent(accessToken)}`, { method: "DELETE", cache: "no-store" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data?.error) {
+    const err = new Error(scrubGraphMessage(String(data?.error?.message ?? `Graph API ${res.status} ${res.statusText}`)));
+    (err as Error & { graph?: unknown; httpStatus?: number }).graph = data?.error;
+    (err as Error & { httpStatus?: number }).httpStatus = res.status;
+    throw err;
+  }
+  return data as T;
+}
+
 export interface BatchItemResult<T = unknown> {
   ok: boolean;
   /** Parsed body on success. */

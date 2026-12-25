@@ -20,6 +20,8 @@ import { callWebApi, listWebApi } from "@/lib/mcp-api";
 import { createUploadLink, imageUrlsFor, listImages } from "@/lib/media-store";
 import { MAX_VIDEO_GB, createVideoUploadLink, deleteVideo, listVideos, videoUrlFor } from "@/lib/video-store";
 import { composePostImage } from "@/lib/post-image";
+import { fetchScheduledBatch } from "@/lib/page-posts";
+import { MAX_DELETES, deletePagePosts } from "@/lib/page-post-delete";
 
 export const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const SERVER_INFO = { name: "social-manager", title: "Social Manager", version: "1.0.0" };
@@ -32,6 +34,7 @@ const INSTRUCTIONS = [
   "Ảnh để đăng: TỰ gửi, không nhờ người dùng tải lại và không hỏi xin phép tải ảnh. Có công cụ chạy lệnh (Cowork, Claude Code, chạy mã trong chat) thì gọi create_image_upload_link một lần rồi chạy lệnh trong send_command cho từng file ảnh; kết quả trả image.id → publish_to_pages với image_ids (đúng thứ tự người dùng muốn). Chỉ khi không có công cụ chạy lệnh, không có file, hoặc mạng bị chặn mới đưa upload_page cho người dùng.",
   "Video để đăng lên Facebook Page: TỰ tải lên, không bắt người dùng tải tay và không hỏi xin phép. Gọi create_video_upload_link một lần rồi chạy send_command cho từng file video; kết quả cuối trả video.id → publish_to_pages với video_ids (mỗi bài 1 video; nhiều video thì gọi nhiều lần). Video đã tải trong 48 giờ: list_uploaded_videos, không tải lại. Đã đăng / hẹn giờ xong ở mọi Trang cần đăng: gọi delete_uploaded_video kèm posts để trả chỗ trong kho; báo Facebook chưa lấy xong thì đợi vài phút rồi gọi lại, không bỏ posts.",
   "Bài có video/ảnh làm bằng AI: publish_to_pages với ai_label: true để gắn nhãn AI của Facebook. Bài vẫn được đăng kể cả khi chưa gắn được nhãn: xem aiLabel trong kết quả từng Trang; pending = true thì đợi vài phút rồi gọi set_ai_label (KHÔNG đăng lại bài).",
+  "Bài đang hẹn giờ trên Trang: list_scheduled_posts. Xoá bài (đang hẹn hoặc đã đăng): delete_page_posts — không khôi phục được, luôn nêu rõ bài nào và chờ người dùng đồng ý.",
   "Thu nhập kiếm tiền nội dung của Trang (số tiền, theo ngày, theo nguồn): get_page_earnings. Chỉ đọc. Nói rõ đây là số ước tính của Meta; tổng 0 không chứng minh Trang đã bật hay chưa bật kiếm tiền; không tự quy đổi approximate ra tiền.",
   "Cần ảnh đăng bài ghép chữ từ ảnh Wikimedia/Flickr: compose_post_image (máy chủ tự tải ảnh, ghép chữ, lưu 48 giờ) → dùng id trả về cho publish_to_pages (image_ids).",
   "Mọi tính năng khác của website (sửa/xóa/nhập/xuất tài khoản TikTok, nhóm, trạng thái, proxy, tài khoản Facebook, token & nhóm Trang, tự bình luận, kênh YouTube, NexLev, quản trị người dùng): list_web_api để xem API → call_web_api để gọi, kết quả giống hệt thao tác trên web.",
@@ -397,6 +400,44 @@ export const TOOLS: Tool[] = [
       const results = [];
       for (const p of posts) results.push({ page_id: p.pageId, post_id: p.postId, ...(await setAiLabel(p.pageId, p.postId, a.ai_label !== false, tokensOf(p.pageId))) });
       return { aiLabel: a.ai_label !== false, results };
+    },
+  },
+  {
+    name: "list_scheduled_posts", title: "Bài đang hẹn giờ trên Trang",
+    description: "Bài đã lên lịch, chưa đăng của Facebook Page, sớm nhất trước: id bài, nội dung, giờ lên (UTC), ảnh, loại, link. Đọc thẳng từ Facebook. Chỉ đọc. more = true: Trang còn bài hẹn khác ngoài 100 bài này.",
+    inputSchema: obj({
+      page_ids: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 10, description: "id Trang (list_facebook_pages); tối đa 10 mỗi lần" },
+    }, ["page_ids"]),
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    run: async (owner, a) => {
+      const pageIds = [...new Set((Array.isArray(a.page_ids) ? a.page_ids : []).map(String))];
+      if (!pageIds.length || !pageIds.every((x) => /^\d+$/.test(x))) bad("page_ids: cần id Trang (list_facebook_pages)");
+      if (pageIds.length > 10) bad("page_ids: tối đa 10 Trang mỗi lần");
+      const tokensOf = await tokensForPages(owner, pageIds);
+      const read = await fetchScheduledBatch(pageIds.map((pageId) => ({ pageId, candidates: tokensOf(pageId) })), 100);
+      return { results: Object.fromEntries(Object.entries(read).map(([id, r]) => [id, "error" in r ? r : {
+        total: r.scheduled.length, more: r.scheduled.length >= 100,
+        posts: [...r.scheduled].sort((x, y) => (x.scheduledTime ?? "9").localeCompare(y.scheduledTime ?? "9")),
+      }])) };
+    },
+  },
+  {
+    name: "delete_page_posts", title: "Xoá bài trên Trang",
+    description: "Xoá hẳn bài trên Facebook Page theo id, KHÔNG khôi phục được. Trước khi gọi: nêu rõ từng bài sẽ xoá (nội dung, giờ, Trang) và chờ người dùng đồng ý. Mặc định chỉ xoá bài còn đang hẹn giờ; bài đã lên Trang thì từ chối, trừ khi người dùng muốn xoá cả bài đã đăng và truyền published: true. Kết quả từng bài: ok kèm nội dung và giờ hẹn của bài vừa xoá, hoặc error.",
+    inputSchema: obj({
+      posts: { type: "array", minItems: 1, maxItems: MAX_DELETES, items: obj({
+        page_id: { type: "string", description: "id Trang" }, post_id: { type: "string", description: "id bài dạng idTrang_idBài (list_scheduled_posts), hoặc postId trong kết quả publish_to_pages" },
+      }, ["page_id", "post_id"]) },
+      published: { type: "boolean", description: "true = cho phép xoá cả bài ĐÃ đăng. Mặc định false" },
+    }, ["posts"]),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    run: async (owner, a) => {
+      if (a.published != null && typeof a.published !== "boolean") bad("published: phải là true hoặc false");
+      const posts = (Array.isArray(a.posts) ? a.posts as Array<Record<string, unknown> | null> : []).map((p) => ({ pageId: String(p?.page_id ?? ""), postId: String(p?.post_id ?? "") }));
+      if (!posts.length) bad("posts: cần danh sách {page_id, post_id}");
+      if (posts.length > MAX_DELETES) bad(`posts: tối đa ${MAX_DELETES} bài mỗi lần`);
+      const tokensOf = await tokensForPages(owner, posts.map((p) => p.pageId));
+      return { results: await deletePagePosts(owner, posts, tokensOf, a.published === true) };
     },
   },
   {

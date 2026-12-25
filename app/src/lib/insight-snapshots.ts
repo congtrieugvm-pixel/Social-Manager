@@ -68,6 +68,19 @@ export async function loadSnapshot(ownerId: number, kind: SnapshotKind, key: str
   }
 }
 
+/** Take deleted posts out of a Page's saved "posts" lists; the time they were read stays. */
+export async function forgetPosts(ownerId: number, pageId: string, ids: string[]): Promise<void> {
+  const data = (await loadSnapshot(ownerId, "posts", pageId)) as Record<string, unknown> | null;
+  if (!data) return;
+  for (const k of ["posts", "scheduled"]) {
+    if (Array.isArray(data[k])) data[k] = (data[k] as Array<{ id: string }>).filter((p) => !ids.includes(p.id));
+  }
+  await db
+    .update(insightSnapshots)
+    .set({ data: JSON.stringify(data) })
+    .where(and(eq(insightSnapshots.ownerUserId, ownerId), eq(insightSnapshots.kind, "posts"), eq(insightSnapshots.key, pageId)));
+}
+
 export async function deleteSnapshot(ownerId: number, kind: SnapshotKind, key: string): Promise<void> {
   await db
     .delete(insightSnapshots)

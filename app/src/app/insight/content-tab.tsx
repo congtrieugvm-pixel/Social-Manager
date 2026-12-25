@@ -2,8 +2,9 @@
 
 import { groupLabel, isInGroup, orderGroups, type PageGroup as Group } from "@/lib/page-groups";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { encodeBodyHeader } from "@/lib/req-body";
-import { Check, ChevronDown, ExternalLink, FileText, RefreshCw, Search } from "lucide-react";
+import { confirmDialog, notify } from "@/app/_components/notify";
+import { encodeBodyHeader, postJson } from "@/lib/req-body";
+import { Check, ChevronDown, ExternalLink, FileText, RefreshCw, Search, Trash2 } from "lucide-react";
 
 // "Nội dung" tab of Insight: the latest 25 posts of every page (lifetime
 // reach / views + engagement), filterable by group, and a per-group content
@@ -222,6 +223,34 @@ export function ContentTab({
       setProgress(null);
       loadingRef.current = false;
     }
+  }
+
+  /** Delete one scheduled post for good; the server refuses it if it has gone live meanwhile. */
+  async function deleteScheduled(p: Scheduled & { pageId: string }) {
+    const page = pageById.get(p.pageId);
+    const text = (p.message ?? "").trim();
+    const sure = await confirmDialog({
+      title: "Xoá bài đã hẹn giờ",
+      message: `${text ? `"${text.slice(0, 160)}${text.length > 160 ? "…" : ""}"` : "Bài không có chữ"} — ${page?.name ?? p.pageId}, hẹn ${p.scheduledTime ? fmtTime(p.scheduledTime) : "không rõ giờ"}. Bài sẽ bị xoá hẳn khỏi Facebook, không khôi phục được.`,
+      confirmLabel: "Xoá bài",
+      danger: true,
+    });
+    if (!sure) return;
+    let error = "";
+    try {
+      const res = await postJson("/api/insight/posts-delete", { posts: [{ pageId: p.pageId, postId: p.id, tokens: page?.tokenIds ?? [] }] }, { cache: "no-store" });
+      const data = (await res.json().catch(() => ({}))) as { error?: string; results?: Array<{ ok: boolean; error?: string }> };
+      const r = data.results?.[0];
+      if (!r?.ok) error = r?.error ?? data.error ?? `HTTP ${res.status}`;
+    } catch (e) {
+      error = `${e instanceof Error ? e.message : e} — bấm "Load nội dung" để xem bài còn không`;
+    }
+    if (error) return notify.error(`Không xoá được: ${error}`);
+    setState((prev) => {
+      const s = prev[p.pageId];
+      return s?.status === "ok" && s.scheduled ? { ...prev, [p.pageId]: { ...s, scheduled: s.scheduled.filter((x) => x.id !== p.id) } } : prev;
+    });
+    notify.success("Đã xoá bài hẹn giờ");
   }
 
   function isStale(): boolean {
@@ -517,6 +546,7 @@ export function ContentTab({
           pagesNo24h={schedReadIds.filter((id) => !in24h.has(id)).length}
           nextPost={nextPost ?? null}
           loading={!!progress}
+          onDelete={deleteScheduled}
         />
       ) : (
       <>
@@ -740,9 +770,11 @@ function ScheduledView(props: {
   pagesNo24h: number;
   nextPost: (Scheduled & { pageId: string }) | null;
   loading: boolean;
+  onDelete: (p: Scheduled & { pageId: string }) => Promise<void>;
 }) {
   const { list, pageById, nowMs } = props;
   const [limit, setLimit] = useState(PAGE_LIST);
+  const [deleting, setDeleting] = useState<string | null>(null);
   return (
     <>
       <div className="kpi-grid insight-kpis">
@@ -824,6 +856,18 @@ function ScheduledView(props: {
                         Mở <ExternalLink size={12} aria-hidden="true" />
                       </a>
                     )}
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ padding: "3px 8px", fontSize: 12, marginLeft: 6, color: "var(--danger)" }}
+                      disabled={deleting !== null}
+                      onClick={async () => {
+                        setDeleting(p.id);
+                        try { await props.onDelete(p); } finally { setDeleting(null); }
+                      }}
+                    >
+                      <Trash2 size={12} aria-hidden="true" /> Xoá
+                    </button>
                   </td>
                 </tr>
               );

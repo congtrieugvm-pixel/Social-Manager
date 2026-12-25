@@ -81,6 +81,7 @@ export const API_ROUTES: ApiRoute[] = [
   { area: "insight", path: "insight/earnings-batch", load: () => import("@/app/api/insight/earnings-batch/route"), methods: { POST: "Thu nhập kiếm tiền từng ngày trong 90 ngày của nhiều Trang (tab Thu nhập). body: {pages: [{pageId, tokens: [id token]}]}" } },
   { area: "insight", path: "insight/posts-batch", load: () => import("@/app/api/insight/posts-batch/route"), methods: { POST: "Bài viết gần đây nhiều Trang. body: {pages: [{pageId, tokens}]}" } },
   { area: "insight", path: "insight/publish", load: () => import("@/app/api/insight/publish/route"), methods: { POST: "Đăng / hẹn giờ bài lên Trang (công khai). Nên dùng tool publish_to_pages" } },
+  { area: "insight", path: "insight/posts-delete", load: () => import("@/app/api/insight/posts-delete/route"), methods: { POST: "Xoá hẳn bài trên Trang (không khôi phục được; hỏi người dùng trước, nêu rõ bài nào). Chỉ xoá bài đang hẹn giờ; bài đã đăng thì thêm published: true. Nên dùng tool delete_page_posts. body: {posts: [{pageId, postId, tokens: [id token]}], published?: boolean}" } },
   { area: "insight", path: "insight/ai-label", load: () => import("@/app/api/insight/ai-label/route"), methods: { POST: "Gắn / bỏ nhãn AI cho bài đã đăng hoặc đã hẹn giờ. Nên dùng tool set_ai_label. body: {posts: [{pageId, postId, tokens: [id token]}], on?: boolean}" } },
   { area: "insight", path: "media", load: () => import("@/app/api/media/route"), methods: {
     GET: "Ảnh đã tải lên để đăng bài (48 giờ). Tải ảnh mới: tool create_image_upload_link",

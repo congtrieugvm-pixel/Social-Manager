@@ -117,7 +117,7 @@ interface RawScheduled {
 }
 
 /** scheduled_publish_time comes as unix seconds (number or numeric string) or ISO. */
-function toIso(v: number | string | undefined): string | null {
+export function toIso(v: number | string | undefined): string | null {
   if (v == null || v === "") return null;
   const n = typeof v === "number" ? v : /^\d+$/.test(v) ? Number(v) : NaN;
   const ms = Number.isFinite(n) ? n * 1000 : Date.parse(String(v));
@@ -139,10 +139,10 @@ export function parseScheduled(data: unknown): { scheduled: ScheduledPost[] } {
   };
 }
 
-export function fetchScheduledBatch(items: Array<{ pageId: string; candidates: ReachCandidate[] }>) {
+export function fetchScheduledBatch(items: Array<{ pageId: string; candidates: ReachCandidate[] }>, limit = SCHEDULED_PER_PAGE) {
   return fetchPageBatch<{ scheduled: ScheduledPost[] }>(
     items,
-    (pageId) => `/${pageId}/scheduled_posts?fields=${SCHEDULED_FIELDS}&limit=${SCHEDULED_PER_PAGE}`,
+    (pageId) => `/${pageId}/scheduled_posts?fields=${SCHEDULED_FIELDS}&limit=${limit}`,
     parseScheduled,
   );
 }
