@@ -1,9 +1,13 @@
 // What a Page earned from content monetization, per day (read-only).
 //
-// Seen live on Graph v23 (2026-10):
-//   - content_monetization_earnings: { currency, microAmount } per Pacific day (1,000,000 = 1 unit).
-//   - monetization_approximate_earnings: a bare number, on another scale, with no currency;
-//     returned as is and never added to the first one.
+// Seen live on Graph v23 (2026-12, a page paid in USD):
+//   - content_monetization_earnings: { currency, microAmount } per Pacific day. microAmount is
+//     millionths of a CENT: 100,000,000 = 1 USD, not 1,000,000. The same days read as dollars in
+//     monetization_approximate_earnings are exactly 1/100 of microAmount / 1,000,000, and most
+//     days are whole cents. Meta documents neither unit.
+//   - monetization_approximate_earnings: a bare number without a currency; used as a cross-check
+//     and returned as is, never added to the first one.
+//   - `since` drops the day it falls in, so the request starts a day early.
 //   - Pages that are not in the program also answer 0, so 0 proves nothing.
 //   - One insights request covers about 93 days at most.
 // The per-source breakdown (earning_source) is from Meta's docs; when Graph refuses it the
@@ -14,7 +18,7 @@ import { dayOf, isInvalidMetric, pacificDate, shiftDay, withPageToken, type Reac
 
 export const MAX_EARNING_DAYS = 90;
 const DEFAULT_DAYS = 28;
-const MICRO = 1_000_000;
+const MICRO = 100_000_000; // microAmount per 1 unit of currency (see above)
 
 export interface EarningsRange { from: string; to: string }
 
@@ -31,7 +35,7 @@ export interface PageEarnings {
   daysWithData: number;
   /** Per source (reels, photos…); null when Facebook does not give the split. */
   bySource: Record<string, number> | null;
-  /** monetization_approximate_earnings, unit not stated by Meta. */
+  /** monetization_approximate_earnings (all sources except bonuses); Meta states no unit. */
   approximate: { total: number; unit: null; daily: Array<{ date: string; value: number }> } | null;
   notes: string[];
 }
@@ -82,7 +86,7 @@ const rowsOf = (r: BatchItemResult<Insights>, range: EarningsRange) =>
     .flatMap((v) => (v.end_time ? [{ ...v, date: dayOf(v.end_time) }] : []))
     .filter((v) => v.date >= range.from && v.date <= range.to);
 
-/** Micros per source, or null when the answer is not a split we can read in full. */
+/** Micros per source, or null when there is no split we can read in full. */
 function sourcesOf(rows: Row[], currency: string | null): Map<string, number> | null {
   const out = new Map<string, number>();
   for (const v of rows) {
@@ -129,13 +133,23 @@ export function buildEarnings(
   if (total === 0) notes.push("Tổng bằng 0: Facebook cũng trả 0 cho Trang chưa bật kiếm tiền, nên chưa biết Trang đã bật hay chưa");
   if (total) notes.push("Số ước tính của Meta, có thể đổi sau khi xét duyệt; vài ngày gần nhất thường chưa đủ");
 
-  const sources = split?.ok && !mixed ? sourcesOf(rowsOf(split, range), currency) : null;
+  const splitRows = split?.ok ? rowsOf(split, range) : [];
+  const sources = mixed ? null : sourcesOf(splitRows, currency);
+  if (total && !sources) {
+    const paid = splitRows.find((v) => v.value !== 0 && money(v.value)?.micros !== 0);
+    notes.push(`Không có phần chia theo nguồn: ${split && !split.ok ? parseGraphError(split.error).message : paid ? `Facebook trả dạng lạ ${JSON.stringify(paid).slice(0, 300)}` : "Facebook không trả số nào"}`);
+  }
   const approxRows = approx?.ok ? rowsOf(approx, range).filter((v): v is typeof v & { value: number } => typeof v.value === "number") : [];
+  const approxTotal = approxRows.reduce((a, v) => a + v.value, 0);
+  if (total && currency !== "USD") notes.push("Cách đổi đơn vị mới chỉ kiểm chứng với USD, hãy so lại với Meta Business Suite");
+  if (total && approxRows.length && Math.abs(approxTotal - total) > Math.max(0.05, total * 0.05)) {
+    notes.push(`Chỉ số ước tính thứ hai của Meta cho ${approxTotal}, lệch với tổng này; hãy so lại với Meta Business Suite`);
+  }
   return {
     ...range, total, currency, daily, daysWithData: byDay.size,
     bySource: sources && Object.fromEntries([...sources].sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, v / MICRO])),
     approximate: approxRows.length
-      ? { total: approxRows.reduce((a, v) => a + v.value, 0), unit: null, daily: approxRows.map((v) => ({ date: v.date, value: v.value })) }
+      ? { total: approxTotal, unit: null, daily: approxRows.map((v) => ({ date: v.date, value: v.value })) }
       : null,
     notes,
   };
@@ -144,10 +158,9 @@ export function buildEarnings(
 /** One Graph Batch call per page (plus one to get the Page token when it is not cached). */
 export async function fetchPageEarnings(pageId: string, candidates: ReachCandidate[], range: EarningsRange): Promise<EarningsResult> {
   if (!candidates.length) return { ok: false, error: "Không có token nào của bạn quản lý Trang này (mở Insight để đọc lại danh sách Trang)" };
-  // A day's value ends at midnight Pacific (07:00/08:00 UTC the next day): 20:00 UTC on `from`
-  // is after the previous day's end; the extra day at the far side is filtered out by date.
+  // One day of slack on both sides (92 days at most); rowsOf() keeps only the asked days.
   const at = (date: string, hours: number) => Date.parse(`${date}T00:00:00Z`) / 1000 + hours * 3600;
-  const path = (metric: string) => `/${pageId}/insights?metric=${metric}&period=day&since=${at(range.from, 20)}&until=${at(range.to, 68)}`;
+  const path = (metric: string) => `/${pageId}/insights?metric=${metric}&period=day&since=${at(range.from, -4)}&until=${at(range.to, 68)}`;
   try {
     const r = await withPageToken(pageId, candidates, async (token) => {
       const items = await graphBatch<Insights>([

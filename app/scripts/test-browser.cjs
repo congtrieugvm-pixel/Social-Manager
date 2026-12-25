@@ -944,7 +944,7 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
       assert.throws(() => e.earningsRange(q, now), e.EarningsInputError, JSON.stringify(q));
 
     const range = { from: '2026-12-20', to: '2026-12-22' };
-    const usd = n => ({ currency: 'USD', microAmount: n });
+    const usd = n => ({ currency: 'USD', microAmount: n * 100 }); // live: 100,000,000 = 1 USD
     const end = d => `2026-12-${d}T08:00:00+0000`; // midnight Pacific closing day d-1
     const ok = values => ({ code: 200, body: JSON.stringify({ data: values ? [{ values }] : [] }) });
     const fail = (code, message, sub) => ({ code: 400, body: JSON.stringify({ error: { code, message, error_subcode: sub } }) });
@@ -970,15 +970,19 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
       assert.deepEqual(r.daily, [{ date: '2026-12-20', amount: 1.5 }, { date: '2026-12-21', amount: 0.25 }, { date: '2026-12-22', amount: null }]);
       assert.deepEqual(r.bySource, { reels: 1.25, photos: 0.5 });
       assert.deepEqual([r.approximate.total, r.approximate.unit], [15, null]);
+      assert.match(r.notes.join(), /lệch với tổng/, 'the second metric disagrees');
       assert.equal(urls.length, 3); assert.match(urls[1], /breakdown=earning_source/);
       const w = new URLSearchParams(urls[0].split('?')[1]);
-      assert.ok(+w.get('since') > Date.parse(end(20)) / 1000 && +w.get('since') < Date.parse(end(21)) / 1000 && +w.get('until') > Date.parse(end(23)) / 1000);
+      assert.ok(+w.get('since') < Date.parse(end(20)) / 1000 && +w.get('until') - w.get('since') === 5 * 86400 && +w.get('until') > Date.parse(end(23)) / 1000);
 
       // One object per day keyed by source; a refused split keeps the total.
       answer = () => [ok(rows), ok([{ value: { reels: usd(1500000) }, end_time: end(21) }]), fail(100, 'bad metric')];
       const keyed = await get(); assert.deepEqual(keyed.bySource, { reels: 1.5 }); assert.equal(keyed.approximate, null);
       answer = () => [ok(rows), fail(100, 'bad breakdown'), ok()];
-      const noSplit = await get(); assert.equal(noSplit.total, 1.75); assert.equal(noSplit.bySource, null);
+      const noSplit = await get(); assert.equal(noSplit.total, 1.75); assert.equal(noSplit.bySource, null); assert.match(noSplit.notes.join(), /theo nguồn: bad breakdown/);
+      // Real answers of 21–25/12/2026: both metrics agree at 100,000,000 per USD.
+      answer = () => [ok([{ value: { currency: 'USD', microAmount: 1683004900 }, end_time: end(22) }]), ok(), ok([{ value: 16.830049, end_time: end(22) }])];
+      const real = await get(); assert.equal(real.total, 16.830049); assert.doesNotMatch(real.notes.join(), /lệch|USD, hãy/);
 
       // Zero, nothing at all, unknown shape, two currencies, metric refused: never a made-up amount.
       answer = () => [ok([{ value: usd(0), end_time: end(21) }]), ok(), ok()];
@@ -987,7 +991,7 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
       const none = await get(); assert.equal(none.total, null); assert.equal(none.daysWithData, 0);
       answer = () => [ok([{ value: 7, end_time: end(21) }, { value: usd(1e6), end_time: end(22) }]), ok(), ok()];
       const odd = await get(); assert.equal(odd.total, 1); assert.equal(odd.daily[0].amount, null); assert.match(odd.notes.join(), /dạng lạ/);
-      answer = () => [ok([{ value: usd(1e6), end_time: end(21) }, { value: { currency: 'EUR', microAmount: 1e6 }, end_time: end(22) }]), ok(), ok()];
+      answer = () => [ok([{ value: usd(1e6), end_time: end(21) }, { value: { currency: 'EUR', microAmount: 1e8 }, end_time: end(22) }]), ok(), ok()];
       const two = await get(); assert.equal(two.total, null); assert.equal(two.currency, null); assert.match(two.notes.join(), /USD, EUR/);
       answer = () => [fail(100, 'must be a valid insights metric'), fail(100, 'x'), ok([{ value: 4, end_time: end(21) }])];
       const refused = await get(); assert.equal(refused.total, null); assert.equal(refused.approximate.total, 4); assert.match(refused.notes.join(), /không trả thu nhập/);
