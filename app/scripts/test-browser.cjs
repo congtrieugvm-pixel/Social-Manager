@@ -964,20 +964,20 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
       pr.resetReachState();
       // 19/12 and 23/12 are outside the range; 22/12 is not published yet.
       const rows = [{ value: usd(9e6), end_time: end(20) }, { value: usd(1500000), end_time: end(21) }, { value: usd(250000), end_time: end(22) }, { value: usd(9e6), end_time: end(24) }];
-      answer = () => [ok(rows), ok([{ value: usd(1000000), earning_source: 'reels', end_time: end(21) }, { value: usd(250000), earning_source: 'reels', end_time: end(22) }, { value: usd(500000), earning_source: 'photos', end_time: end(21) }]), ok([{ value: 12, end_time: end(21) }, { value: 3, end_time: end(22) }])];
+      answer = () => [ok(rows), ok([{ value: 1, earning_source: 'reel', end_time: end(21) }, { value: 0.25, earning_source: 'reel', end_time: end(22) }, { value: usd(500000), earning_source: 'photo', end_time: end(21) }, { value: 0, end_time: end(22) }, { value: 9, earning_source: 'reel', end_time: end(24) }]), ok([{ value: 12, end_time: end(21) }, { value: 3, end_time: end(22) }])];
       const r = await get();
       assert.equal(r.ok, true); assert.equal(r.total, 1.75); assert.equal(r.currency, 'USD'); assert.equal(r.via, 'T901');
       assert.deepEqual(r.daily, [{ date: '2026-12-20', amount: 1.5 }, { date: '2026-12-21', amount: 0.25 }, { date: '2026-12-22', amount: null }]);
-      assert.deepEqual(r.bySource, { reels: 1.25, photos: 0.5 });
+      assert.deepEqual(r.bySource, { reel: 1.25, photo: 0.5 });
       assert.deepEqual([r.approximate.total, r.approximate.unit], [15, null]);
       assert.match(r.notes.join(), /lệch với tổng/, 'the second metric disagrees');
       assert.equal(urls.length, 3); assert.match(urls[1], /breakdown=earning_source/);
       const w = new URLSearchParams(urls[0].split('?')[1]);
       assert.ok(+w.get('since') < Date.parse(end(20)) / 1000 && +w.get('until') - w.get('since') === 5 * 86400 && +w.get('until') > Date.parse(end(23)) / 1000);
 
-      // One object per day keyed by source; a refused split keeps the total.
-      answer = () => [ok(rows), ok([{ value: { reels: usd(1500000) }, end_time: end(21) }]), fail(100, 'bad metric')];
-      const keyed = await get(); assert.deepEqual(keyed.bySource, { reels: 1.5 }); assert.equal(keyed.approximate, null);
+      // A split we cannot read in full, or a refused one, keeps the total.
+      answer = () => [ok(rows), ok([{ value: 1.5, end_time: end(21) }]), fail(100, 'bad metric')];
+      const odd1 = await get(); assert.equal(odd1.bySource, null); assert.equal(odd1.total, 1.75); assert.equal(odd1.approximate, null); assert.match(odd1.notes.join(), /dạng lạ/);
       answer = () => [ok(rows), fail(100, 'bad breakdown'), ok()];
       const noSplit = await get(); assert.equal(noSplit.total, 1.75); assert.equal(noSplit.bySource, null); assert.match(noSplit.notes.join(), /theo nguồn: bad breakdown/);
       // Real answers of 21–25/12/2026: both metrics agree at 100,000,000 per USD.

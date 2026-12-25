@@ -10,8 +10,8 @@
 //   - `since` drops the day it falls in, so the request starts a day early.
 //   - Pages that are not in the program also answer 0, so 0 proves nothing.
 //   - One insights request covers about 93 days at most.
-// The per-source breakdown (earning_source) is from Meta's docs; when Graph refuses it the
-// totals are still returned.
+//   - With breakdown=earning_source the same metric answers plain dollars (0.22) per source
+//     ("reel"), rounded to cents. When Graph refuses the split the totals are still returned.
 
 import { graphBatch, isAbuseError, parseGraphError, type BatchItemResult } from "@/lib/facebook";
 import { dayOf, isInvalidMetric, pacificDate, shiftDay, withPageToken, type ReachCandidate } from "@/lib/page-reach";
@@ -33,7 +33,7 @@ export interface PageEarnings {
   /** Every day of the range; amount null = Facebook has no number for that day (yet). */
   daily: Array<{ date: string; amount: number | null }>;
   daysWithData: number;
-  /** Per source (reels, photos…); null when Facebook does not give the split. */
+  /** Per source as Meta names it ("reel"…), rounded to cents by Meta; null when Facebook does not give the split. */
   bySource: Record<string, number> | null;
   /** monetization_approximate_earnings (all sources except bonuses); Meta states no unit. */
   approximate: { total: number; unit: null; daily: Array<{ date: string; value: number }> } | null;
@@ -90,15 +90,11 @@ const rowsOf = (r: BatchItemResult<Insights>, range: EarningsRange) =>
 function sourcesOf(rows: Row[], currency: string | null): Map<string, number> | null {
   const out = new Map<string, number>();
   for (const v of rows) {
-    // Either one row per source, or one object per day keyed by source.
-    const parts: Array<[string, unknown]> = typeof v.earning_source === "string" ? [[v.earning_source, v.value]]
-      : v.value && typeof v.value === "object" && !("microAmount" in v.value) ? Object.entries(v.value) : [];
-    if (!parts.length && v.value !== 0 && money(v.value)?.micros !== 0) return null;
-    for (const [name, raw] of parts) {
-      const m = money(raw);
-      if (!m || (m.currency && currency && m.currency !== currency)) return null;
-      out.set(name, (out.get(name) ?? 0) + m.micros);
-    }
+    // Seen live: one row per day and source, value = plain currency units rounded to cents.
+    const m = typeof v.value === "number" ? { micros: Math.round(v.value * MICRO), currency: null } : money(v.value);
+    if (m?.micros === 0) continue;
+    if (!m || typeof v.earning_source !== "string" || (m.currency && currency && m.currency !== currency)) return null;
+    out.set(v.earning_source, (out.get(v.earning_source) ?? 0) + m.micros);
   }
   return out.size ? out : null;
 }
