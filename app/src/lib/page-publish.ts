@@ -5,6 +5,7 @@
 
 import { GRAPH_BASE_V27, graphFetch, graphPost, isAbuseError, parseGraphError } from "@/lib/facebook";
 import { pageTokenFor, type ReachCandidate } from "@/lib/page-reach";
+import { aiImageUrl } from "@/lib/ai-image-tag";
 
 export interface PagePost {
   message: string;
@@ -50,7 +51,7 @@ export function checkPost(raw: Record<string, unknown>, nowSec = Math.floor(Date
 }
 
 /** Graph calls one Page needs for this post (to keep a request under Workers' subrequest cap). */
-export const callsPerPage = (p: PagePost) => 1 + ((p.imageUrls?.length ?? 0) > 1 ? (p.imageUrls!.length + 1) : 1) + (p.aiLabel ? (p.videoUrl ? 3 : 2) : 0);
+export const callsPerPage = (p: PagePost) => 1 + ((p.imageUrls?.length ?? 0) > 1 ? (p.imageUrls!.length + 1) : 1) + (p.aiLabel ? 3 : 0);
 
 /** Publish the post on one Page with one Page access token. */
 async function publishWith(pageId: string, token: string, p: PagePost): Promise<string> {
@@ -59,7 +60,7 @@ async function publishWith(pageId: string, token: string, p: PagePost): Promise<
     const r = await graphPost<{ id: string }>(`/${pageId}/videos`, { file_url: p.videoUrl, description: p.message, ...when }, token);
     return r.id;
   }
-  const images = p.imageUrls ?? [];
+  const images = (p.imageUrls ?? []).map((u) => (p.aiLabel ? aiImageUrl(u) : u));
   if (images.length === 1) {
     const r = await graphPost<{ id: string; post_id?: string }>(`/${pageId}/photos`, { url: images[0], caption: p.message, ...when }, token);
     return r.post_id ?? r.id;
@@ -82,9 +83,11 @@ async function publishWith(pageId: string, token: string, p: PagePost): Promise<
 
 // ── "AI info" label ─────────────────────────────────────────────────────────────────────────
 // Facebook has no such field when a photo / video / feed post is CREATED on a Page; since Graph v27
-// the label is set by editing the post: POST /{page-post-id} is_ai_generated=true|false.
+// the label is set by editing the post: POST /{page-post-id} is_ai_generated=true|false. That shows on
+// video posts; on photo posts Facebook answers success but the label was not seen (2026-12-26), so an
+// AI photo is also sent with the standard AI tag in the file itself (lib/ai-image-tag.ts).
 
-/** Posts per labelling request: up to 4 Graph calls each, under Workers' ~50 per request. */
+/** Posts per labelling request: up to 5 Graph calls each, under Workers' ~50 per request. */
 export const MAX_LABELS = 8;
 
 /** Is a listed post the one with this id — its own, or that of its photo / video (in the permalink)? */
@@ -106,10 +109,20 @@ async function findPostId(pageId: string, id: string, token: string, scheduled?:
   return null;
 }
 
-async function labelWith(token: string, pageId: string, id: string, on: boolean, scheduled?: boolean): Promise<AiLabelResult> {
+/** The edit itself. The v27 Page Post reference lists two flags; video posts are known to work with the
+ *  first alone, other posts get both (or the first alone when Facebook does not take the second). */
+async function editLabel(postId: string, on: boolean, token: string, isVideo: boolean) {
+  const flag = { is_ai_generated: String(on) };
+  const send = (fields: Record<string, string>) => graphPost<{ success?: boolean }>(`/${postId}`, fields, token, GRAPH_BASE_V27);
+  if (isVideo) return send(flag);
+  try { return await send({ ...flag, is_self_disclosed_as_ai_generated: String(on) }); }
+  catch (e) { if (parseGraphError(e).code !== 100) throw e; return send(flag); }
+}
+
+async function labelWith(token: string, pageId: string, id: string, on: boolean, scheduled?: boolean, isVideo = false): Promise<AiLabelResult> {
   const postId = await findPostId(pageId, id, token, scheduled);
   if (!postId) return { ok: false, pending: true, error: "Chưa thấy bài này trong 100 bài gần nhất của Trang (video có thể đang xử lý) — thử gắn lại sau vài phút" };
-  const r = await graphPost<{ success?: boolean }>(`/${postId}`, { is_ai_generated: String(on) }, token, GRAPH_BASE_V27);
+  const r = await editLabel(postId, on, token, isVideo);
   return r.success === true ? { ok: true, postId } : { ok: false, pending: false, error: "Facebook không xác nhận đã đổi nhãn AI" };
 }
 const labelError = (e: unknown): AiLabelResult => { const i = parseGraphError(e); return { ok: false, pending: false, error: `${i.code ? `#${i.code} ` : ""}${i.message}` }; };
@@ -135,10 +148,11 @@ export async function setAiLabel(pageId: string, id: string, on: boolean, candid
 /** Label a post that was just made, with the token that made it. Never throws: the post is up. */
 async function labelNew(token: string, pageId: string, id: string, p: PagePost): Promise<AiLabelResult> {
   try {
-    const first = await labelWith(token, pageId, id, true, !!p.scheduledAt);
+    const label = () => labelWith(token, pageId, id, true, !!p.scheduledAt, !!p.videoUrl);
+    const first = await label();
     if (first.ok || !first.pending || !p.videoUrl) return first;
     await new Promise((r) => setTimeout(r, 2500)); // a video's post can show up a moment later
-    return await labelWith(token, pageId, id, true, !!p.scheduledAt);
+    return await label();
   } catch (e) { return labelError(e); }
 }
 

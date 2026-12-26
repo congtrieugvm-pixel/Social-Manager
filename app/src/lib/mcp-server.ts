@@ -354,7 +354,7 @@ export const TOOLS: Tool[] = [
       image_urls: { type: "array", items: { type: "string" }, maxItems: 10, description: "Link ảnh công khai" }, video_url: { type: "string", description: "Link video công khai (khi không dùng video_ids)" },
       video_ids: { type: "array", items: { type: "string" }, maxItems: 1, description: "Video đã tải lên (id từ create_video_upload_link / list_uploaded_videos). Mỗi bài 1 video; không dùng cùng video_url hoặc ảnh" },
       scheduled_at: { type: "string", description: "Giờ hẹn ISO 8601 (vd 2026-12-20T20:00:00+07:00), 10 phút – 30 ngày tới. Bỏ trống = đăng ngay." },
-      ai_label: { type: "boolean", description: "true = gắn nhãn AI của Facebook (tự khai nội dung làm bằng AI), cho bài video, ảnh, chữ; đăng ngay hoặc hẹn giờ. Kết quả từng Trang có aiLabel: ok, hoặc pending/error — khi đó dùng set_ai_label, không đăng lại" },
+      ai_label: { type: "boolean", description: "true = gắn nhãn AI của Facebook (tự khai nội dung làm bằng AI), cho bài video, ảnh, chữ; đăng ngay hoặc hẹn giờ. Kết quả từng Trang có aiLabel: ok, hoặc pending/error — khi đó dùng set_ai_label, không đăng lại. Ảnh JPG/PNG qua image_ids còn được gắn dấu AI chuẩn trong file để Facebook nhận ra; ảnh từ image_urls bên ngoài thì không, nên ảnh AI hãy tải lên trước" },
     }, ["page_ids"]),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     run: async (owner, a, origin) => {
@@ -383,7 +383,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "set_ai_label", title: "Gắn nhãn AI cho bài trên Trang",
-    description: "Gắn (hoặc bỏ) nhãn AI của Facebook cho bài ĐÃ đăng hoặc ĐÃ hẹn giờ trên Trang; không đổi nội dung, giờ hẹn hay đăng lại bài. Dùng khi publish_to_pages trả aiLabel chưa ok, hoặc cho bài cũ người dùng muốn gắn. pending = true: Facebook chưa hiện bài (video đang xử lý), đợi vài phút rồi gọi lại. Facebook chỉ cho sửa bài được tạo bằng cùng ứng dụng của token.",
+    description: "Gắn (hoặc bỏ) nhãn AI của Facebook cho bài ĐÃ đăng hoặc ĐÃ hẹn giờ trên Trang; không đổi nội dung, giờ hẹn hay đăng lại bài. Dùng khi publish_to_pages trả aiLabel chưa ok, hoặc cho bài cũ người dùng muốn gắn. pending = true: Facebook chưa hiện bài (video đang xử lý), đợi vài phút rồi gọi lại. Facebook chỉ cho sửa bài được tạo bằng cùng ứng dụng của token. Bài ẢNH đã đăng: Facebook có thể trả ok mà nhãn vẫn không hiện — đừng khẳng định nhãn đã hiện; muốn chắc thì đăng ảnh mới với ai_label: true.",
     inputSchema: obj({
       posts: { type: "array", minItems: 1, maxItems: MAX_LABELS, items: obj({
         page_id: { type: "string", description: "id Trang" }, post_id: { type: "string", description: "postId trong kết quả publish_to_pages, hoặc id bài dạng idTrang_idBài" },

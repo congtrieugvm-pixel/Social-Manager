@@ -705,7 +705,7 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     assert.throws(() => pp.checkPost({ message: 'x', aiLabel: 'true' }), /Nhãn AI/);
     const calls = [];
     const realFetch = global.fetch;
-    let scheduled = [], published = [], labelReply = { success: true }, labelStatus = 200;
+    let scheduled = [], published = [], labelReply = { success: true }, labelStatus = 200, refuseSecond = false;
     global.fetch = async (url, init = {}) => {
       const u = new URL(url); const method = init.method ?? 'GET';
       const body = init.body ? Object.fromEntries(new URLSearchParams(String(init.body))) : {};
@@ -717,6 +717,7 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
       if (u.pathname.endsWith('/videos')) return json(200, { id: '9001' });
       if (u.pathname.endsWith('/photos')) return json(200, body.published === 'false' ? { id: '7001' } : { id: '7001', post_id: '501_7001' });
       if (u.pathname.endsWith('/feed')) return json(200, { id: '501_6001' });
+      if (refuseSecond && 'is_self_disclosed_as_ai_generated' in body) return json(400, { error: { message: 'Invalid parameter', code: 100 } });
       return json(labelStatus, labelReply);
     };
     const edits = () => calls.filter(c => c.method === 'POST' && 'is_ai_generated' in c.body);
@@ -730,16 +731,28 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
       // Text post: its id is the post id; edited once, on v27, with nothing but the label.
       assert.deepEqual((await publish({})).aiLabel, { ok: true, postId: '501_6001' });
       assert.equal(edits().length, 1); assert.match(edits()[0].path, /^\/v27\.0\/501_6001$/);
-      assert.deepEqual(Object.keys(edits()[0].body).sort(), ['access_token', 'is_ai_generated']); assert.equal(edits()[0].body.is_ai_generated, 'true');
+      assert.deepEqual(Object.keys(edits()[0].body).sort(), ['access_token', 'is_ai_generated', 'is_self_disclosed_as_ai_generated']); assert.equal(edits()[0].body.is_ai_generated, 'true');
       assert.ok(creates().every(c => c.path.startsWith('/v23.0/') && !('is_ai_generated' in c.body)));
       // Photo now (post_id given) and scheduled (only a photo id: found through scheduled_posts).
       assert.equal((await publish({ imageUrls: ['https://a/1.jpg'] })).aiLabel.postId, '501_7001');
       scheduled = [{ id: '501_70019', permalink_url: 'https://www.facebook.com/photo.php?fbid=70019&type=3' }, { id: '501_7001', permalink_url: 'https://www.facebook.com/photo.php?fbid=7001&type=3' }];
       assert.equal((await publish({ imageUrls: ['https://a/1.jpg'], scheduledAt: at })).aiLabel.postId, '501_7001');
+      // AI photos from our store are fetched with the AI tag (single and album); outside links and unlabelled posts as they are.
+      const own = `https://site.test/api/media/${'a'.repeat(43)}`, sent = () => creates().filter(c => c.path.endsWith('/photos')).map(c => c.body.url);
+      await publish({ imageUrls: [own] }); assert.deepEqual(sent(), [`${own}?ai=1`]);
+      await publish({ imageUrls: [own, 'https://a/1.jpg'] }); assert.deepEqual(sent(), [`${own}?ai=1`, 'https://a/1.jpg']);
+      await publish({ imageUrls: [own], aiLabel: false }); assert.deepEqual(sent(), [own]);
+      // Facebook does not know the second flag (#100): labelled with the first alone, posted once.
+      refuseSecond = true;
+      assert.equal((await publish({ imageUrls: [own] })).aiLabel.ok, true);
+      assert.equal(edits().length, 2); assert.ok(!('is_self_disclosed_as_ai_generated' in edits()[1].body)); assert.equal(creates().length, 1);
+      assert.ok(calls.length <= pp.callsPerPage(pp.checkPost({ message: 'x', imageUrls: [own], aiLabel: true })) + 1);
+      refuseSecond = false;
       // Scheduled video: the video id is only in the permalink; a longer id must not match.
       scheduled = [{ id: '501_1', permalink_url: 'https://www.facebook.com/reel/90019/' }, { id: '501_2', permalink_url: 'https://www.facebook.com/reel/9001/' }];
       const v = await publish({ videoUrl: 'https://a/v.mp4', scheduledAt: at });
       assert.equal(v.postId, '9001'); assert.deepEqual(v.aiLabel, { ok: true, postId: '501_2' });
+      assert.deepEqual(Object.keys(edits()[0].body).sort(), ['access_token', 'is_ai_generated']);
       // Video now, not listed yet: the post is reported as up, label pending, posted exactly once.
       const p = await publish({ videoUrl: 'https://a/v.mp4' });
       assert.equal(p.ok, true); assert.equal(p.aiLabel.ok, false); assert.equal(p.aiLabel.pending, true);
@@ -930,6 +943,32 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     assert.equal(got.status, 200); assert.equal(got.headers.get('content-type'), 'image/jpeg'); assert.equal(got.headers.get('x-content-type-options'), 'nosniff');
     assert.ok(Buffer.from(await got.arrayBuffer()).equals(big), 'same bytes back');
     assert.equal((await serve.GET(new Request(origin), { params: Promise.resolve({ id: 'x'.repeat(43) }) })).status, 404);
+    // ?ai=1: the same picture with the "made with AI" tag; the plain link stays untouched.
+    {
+      const { tagAiImage } = load('src/lib/ai-image-tag.ts');
+      const seg = (m, body) => Buffer.concat([Buffer.from([0xff, m, (body.length + 2) >> 8, (body.length + 2) & 255]), body]);
+      const scan = Buffer.concat([seg(0xdb, Buffer.alloc(65, 3)), Buffer.from([0xff, 0xda, 1, 2, 3, 0xff, 0xd9])]);
+      const jfif = seg(0xe0, Buffer.from('JFIF\0\x01\x01')), exif = seg(0xe1, Buffer.from('Exif\0\0abc')), oldXmp = seg(0xe1, Buffer.from('http://ns.adobe.com/xap/1.0/\0<old/>')), icc = seg(0xe2, Buffer.from('ICC_PROFILE\0x'));
+      const jpg = Buffer.concat([Buffer.from([0xff, 0xd8]), jfif, oldXmp, exif, icc, scan]);
+      const saved = await ms.saveImage(1, jpg, 'j.jpg', origin);
+      const fetchIt = async (q, m = 'GET') => serve[m](new Request(saved.url + q, { method: m }), { params: Promise.resolve({ id: saved.id }) });
+      assert.ok(Buffer.from(await (await fetchIt('')).arrayBuffer()).equals(jpg));
+      const res = await fetchIt('?ai=1'), out = Buffer.from(await res.arrayBuffer()), txt = out.toString('latin1');
+      assert.equal(res.headers.get('content-length'), String(out.length)); assert.equal((await fetchIt('?ai=1', 'HEAD')).headers.get('content-length'), String(out.length));
+      assert.equal(txt.split('digitalsourcetype/trainedAlgorithmicMedia').length, 2); assert.ok(!txt.includes('<old/>'));
+      assert.ok(out.subarray(0, 2 + jfif.length + exif.length).equals(Buffer.concat([Buffer.from([0xff, 0xd8]), jfif, exif]))); assert.ok(out.subarray(-icc.length - scan.length).equals(Buffer.concat([icc, scan])));
+      assert.ok(Buffer.from(tagAiImage(out, 'image/jpeg')).equals(out), 'tagging twice changes nothing');
+      // PNG: a valid chunk after IHDR, the rest as it was. Broken files and other types come back unchanged.
+      const zlib = require('node:zlib'), n = v => { const b = Buffer.alloc(4); b.writeUInt32BE(v >>> 0); return b; };
+      const chunk = (t, d) => { const td = Buffer.concat([Buffer.from(t), d]); return Buffer.concat([n(d.length), td, n(zlib.crc32(td))]); };
+      const head = Buffer.concat([png.subarray(0, 8), chunk('IHDR', Buffer.alloc(13, 1))]), tail = Buffer.concat([chunk('IDAT', Buffer.alloc(9, 2)), chunk('IEND', Buffer.alloc(0))]);
+      const p2 = Buffer.from(tagAiImage(Buffer.concat([head, tail]), 'image/png')), mid = p2.subarray(head.length, p2.length - tail.length);
+      assert.ok(p2.subarray(0, head.length).equals(head) && p2.subarray(-tail.length).equals(tail));
+      assert.ok(mid.equals(chunk('iTXt', mid.subarray(8, -4)))); assert.ok(mid.includes('trainedAlgorithmicMedia'));
+      assert.ok(Buffer.from(tagAiImage(p2, 'image/png')).equals(p2));
+      for (const [b, m] of [[png, 'image/png'], [big, 'image/webp'], [Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xff]), 'image/jpeg']]) assert.ok(Buffer.from(tagAiImage(b, m)).equals(b));
+      await ms.deleteImage(1, saved.id);
+    }
     // Not an image / no sign-in / bad link → refused, nothing stored.
     const before = sqlite.prepare('SELECT count(*) n FROM media_files').get().n;
     assert.equal((await auth.runAsUser(1, () => media.POST(post(Buffer.from('<html>hi</html>'))))).status, 400);
