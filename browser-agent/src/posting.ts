@@ -136,7 +136,7 @@ export async function postVideo(origin: string, session: Session, job: Job, oper
     // Success = either TikTok's confirmation text, or it leaves the upload form for the content
     // manager (post-now and scheduled both redirect there; a live post shows the new item at top).
     const confirmed = page.getByText(/has been posted|Video posted|đã được đăng|Đã đăng video|has been scheduled|đã được lên lịch|scheduled for/i).first().waitFor({ timeout: 60000 });
-    const left = page.waitForURL(u => { try { const p = new URL(u).pathname; return p.includes('/tiktokstudio') && !p.includes('/upload'); } catch { return false; } }, { timeout: 60000 });
+    const left = page.waitForURL(leftUploadForm, { timeout: 60000 });
     // With "Content check lite" on, TikTok asks "Continue to post? The copyright check is
     // incomplete…" after the click — answer "Post now", as a person posting would.
     const stopWatch = acceptContinueToPost(page);
@@ -158,7 +158,36 @@ export async function postVideo(origin: string, session: Session, job: Job, oper
     if (e instanceof Error && (e.message === 'POST_SCHEDULE_MANUAL' || e.message === 'UPLOAD_FAILED')) throw e;
     throw new Error(manual ? 'POST_MANUAL' : 'POST_UNKNOWN');
   }
+  // Only a confirmed post gets here: a failed or unknown one keeps its draft for the user.
+  await clearDraft(page);
   // Leave the upload/result tab open so the user can inspect confirmation or finish a challenge.
+}
+
+/** TikTok Studio left the upload form (it goes to the content manager after a post). */
+const leftUploadForm = (u: URL | string) => { try { const p = new URL(u).pathname; return p.includes('/tiktokstudio') && !p.includes('/upload'); } catch { return false; } };
+
+/** TikTok Studio's own database (IndexedDB) for the unfinished upload. It keeps a copy of the video
+ *  and never removes it, so profiles grew by up to 2.5 GB each. */
+export const DRAFT_DB = 'web_creation_draft';
+/** Delete the draft TikTok Studio kept of the video that was just posted. Only that database: the
+ *  sign-in (cookies, localStorage) and everything else stay. Best effort — it never fails a post,
+ *  and a draft it could not remove goes with the next successful post. True when removed. */
+export async function clearDraft(page: Page, leaveMs = 10_000, deleteMs = 10_000): Promise<boolean> {
+  try {
+    // While the form is still open TikTok may save the draft again: let it move on first.
+    await page.waitForURL(leftUploadForm, { waitUntil: 'commit', timeout: leaveMs }).catch(() => {});
+    if (new URL(page.url()).origin !== 'https://www.tiktok.com') return false;
+    const removed = page.evaluate(({ name, ms }) => new Promise<boolean>(resolve => {
+      setTimeout(() => resolve(false), ms); // still held open by the page ("blocked")
+      const request = indexedDB.deleteDatabase(name);
+      request.onsuccess = () => resolve(true);
+      request.onerror = () => resolve(false);
+    }), { name: DRAFT_DB, ms: deleteMs });
+    // The page itself may hang: never wait on it for longer than this.
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), deleteMs + 5_000); });
+    try { return await Promise.race([removed, limit]) === true; } finally { clearTimeout(timer); removed.catch(() => {}); }
+  } catch { return false; }
 }
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
