@@ -281,7 +281,8 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     const report = r => s.sync(device, { runId: 'f', capacity: 0, slots: 0, knownJobs: [jobId], reports: [{ jobId, total: 3, used: 2, ...r }] });
     const first = { files: [{ name: 'a.mp4', size: 5 }, { name: '..\\x.mp4', size: 5 }, { name: 'Tập 2.mp4', size: 6 }], part: 0 };
     await report(first); await report(first); // sent again after a lost answer
-    assert.deepEqual((await s.folderFiles(1, jobId)).files, []);
+    const partial = await s.folderFiles(1, jobId); // shown while the rest is on its way
+    assert.equal(partial.state, 'running'); assert.deepEqual(partial.files.map(f => f.name), ['a.mp4', 'Tập 2.mp4']);
     await report({ files: [{ name: 'c.mov', size: 7 }], part: 1, done: true });
     const list = await s.folderFiles(1, jobId);
     assert.equal(list.state, 'done'); assert.deepEqual(list.files.map(f => f.name), ['a.mp4', 'Tập 2.mp4', 'c.mov']); assert.equal(list.used, 2);

@@ -252,7 +252,7 @@ export async function folderFiles(owner: number, jobId: string) {
   if (!job) fail('Không tìm thấy danh sách file', 404);
   const list: FolderListing = job.result ? JSON.parse(job.result) : { parts: 0, files: [], total: 0, used: 0 };
   const state = pending.includes(job.state) && job.expiresAt < now() ? 'expired' : job.state;
-  return { state, error: null, errorCode: job.error, files: state === 'done' ? list.files : [], total: list.total, used: list.used };
+  return { state, error: null, errorCode: job.error, files: list.files, total: list.total, used: list.used };
 }
 const PICK_FILES_VERSION: [number, number, number] = [1, 0, 37];
 const PICK_FILES_UPDATE = 'Cập nhật chương trình Windows lên 1.0.37 để chọn file cho từng tài khoản';

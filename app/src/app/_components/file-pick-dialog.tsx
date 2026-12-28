@@ -49,6 +49,8 @@ export function FilePickDialog({ accounts, deviceId, deviceName, scenarioId, per
           setPicks((p) => Object.fromEntries(Object.entries(p).map(([id, v]) => [id, v.filter((n) => names.has(n))])));
           setList(data); return;
         }
+        // A long list arrives in parts: show what is here already.
+        if (data.state === "running" && data.files.length) setList(data);
         if (!["queued", "claimed", "running"].includes(data.state)) {
           setError(data.errorCode === "FOLDER_INVALID" ? "Không tìm thấy thư mục của kịch bản trên máy Windows" : "Máy Windows không đọc được danh sách video"); return;
         }
@@ -65,6 +67,7 @@ export function FilePickDialog({ accounts, deviceId, deviceName, scenarioId, per
 
   const owners = useMemo(() => fileOwners(picks), [picks]);
   const nameOf = useMemo(() => new Map(accounts.map((a) => [a.id, a.username])), [accounts]);
+  const loading = !!list && list.state !== "done" && !error;
   const needle = search.trim().toLowerCase();
   const shown = list?.files.filter((f) => f.name.toLowerCase().includes(needle)) ?? [];
   const mine = picks[active] ?? [];
@@ -97,7 +100,7 @@ export function FilePickDialog({ accounts, deviceId, deviceName, scenarioId, per
           <div className="fp-col">
             <div className="fp-bar">
               <input className="input" type="search" value={search} placeholder="Tìm tên file" aria-label="Tìm tên file" onChange={(e) => setSearch(e.target.value)} />
-              <button type="button" className="btn btn-quiet btn-icon" title="Tải lại danh sách" aria-label="Tải lại danh sách" disabled={!list && !error} onClick={() => void load()}><RotateCw size={14} aria-hidden="true" /></button>
+              <button type="button" className="btn btn-quiet btn-icon" title="Tải lại danh sách" aria-label="Tải lại danh sách" disabled={(!list || loading) && !error} onClick={() => void load()}><RotateCw size={14} aria-hidden="true" /></button>
             </div>
             <div className="fp-list" role="group" aria-label={`Video cho @${nameOf.get(active) ?? ""}`}>
               {error ? <p className="fp-empty" role="alert">{error}</p>
@@ -121,7 +124,8 @@ export function FilePickDialog({ accounts, deviceId, deviceName, scenarioId, per
         <p className="ps-summary" role="status">
           Đã chọn <b>{chosen}</b> video cho <b>{ready}/{accounts.length}</b> tài khoản.
           {list && list.used > 0 ? ` ${list.used} video đã đăng không hiện trong danh sách.` : ""}
-          {list && list.total > list.files.length ? ` Thư mục có ${list.total} video, chỉ hiện ${list.files.length} video đầu.` : ""}
+          {loading ? ` Đang tải danh sách: ${list!.files.length}/${list!.total} video…` : ""}
+          {list && !loading && list.total > list.files.length ? ` Thư mục có ${list.total} video, chỉ hiện ${list.files.length} video đầu.` : ""}
         </p>
         <div className="dialog-actions">
           <button type="button" className="btn" onClick={onClose}>Hủy</button>
