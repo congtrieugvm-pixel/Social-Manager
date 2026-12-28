@@ -1859,7 +1859,7 @@ details.menu[open] > summary { background: var(--bg-2); }
 @media (max-width: 560px) { .ps-grid { grid-template-columns: 1fr; } }
 /* "Chọn file cho từng tài khoản": accounts on the left, the folder's videos on the right. */
 .modal.fp-modal { max-width: 860px; display: flex; flex-direction: column; gap: 12px; }
-.fp-cols { display: grid; grid-template-columns: minmax(220px, 2fr) 3fr; gap: 12px; min-height: 0; }
+.fp-cols { display: grid; grid-template-columns: minmax(220px, 2fr) 3fr; gap: 12px; flex-shrink: 0; }
 .fp-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .fp-bar { display: flex; align-items: center; gap: 8px; min-height: 36px; }
 .fp-bar .input { flex: 1; min-width: 0; }
