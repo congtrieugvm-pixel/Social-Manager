@@ -26,7 +26,7 @@ function Badge({ children, tone = 'neutral' }: { children: React.ReactNode; tone
 }
 const labels: Record<string, string> = { starting: 'Đang mở', open: 'Đã mở', needs_verification: 'Cần xác minh', unverified: 'Chưa xác minh tài khoản', logged_in: 'Đã đăng nhập', wrong_account: 'Đăng nhập nhầm tài khoản', closed: 'Đã đóng', error: 'Có lỗi', interrupted: 'Bị gián đoạn', revoked: 'Đã thu hồi', queued: 'Đang chờ máy nhận lệnh', claimed: 'Máy đã nhận lệnh', running: 'Đang chạy', done: 'Hoàn tất', expired: 'Hết hạn', cancelled: 'Đã hủy' };
 const errorMessages: Record<string, string> = {
-  FOLDER_EMPTY: 'Hết video chưa dùng trong thư mục', FOLDER_INVALID: 'Không đọc được thư mục trên máy Windows',
+  FOLDER_EMPTY: 'Hết video chưa dùng trong thư mục', FOLDER_INVALID: 'Không đọc được thư mục trên máy Windows', FILE_MISSING: 'Không còn file đã chọn trong thư mục', FILE_USED: 'File đã chọn đã đăng rồi',
   POST_UNKNOWN: 'Chưa xác nhận kết quả. Kiểm tra tab TikTok trước khi thao tác tiếp',
   POST_MANUAL: 'Cần kiểm tra tài khoản, CAPTCHA hoặc form đăng trong cửa sổ TikTok',
   BROWSER_FAILED: 'Không mở được browser. Cập nhật chương trình Windows và thử lại',

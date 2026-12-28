@@ -1857,6 +1857,26 @@ details.menu[open] > summary { background: var(--bg-2); }
 .ps-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-soft); cursor: pointer; }
 .ps-check input { accent-color: var(--accent); }
 @media (max-width: 560px) { .ps-grid { grid-template-columns: 1fr; } }
+/* "Chọn file cho từng tài khoản": accounts on the left, the folder's videos on the right. */
+.modal.fp-modal { max-width: 860px; display: flex; flex-direction: column; gap: 12px; }
+.fp-cols { display: grid; grid-template-columns: minmax(220px, 2fr) 3fr; gap: 12px; min-height: 0; }
+.fp-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.fp-bar { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+.fp-bar .input { flex: 1; min-width: 0; }
+.fp-list { height: 46vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-1); }
+.fp-acc { display: block; width: 100%; padding: 9px 12px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--ink); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.fp-acc:hover { background: var(--bg-2); }
+.fp-acc.on { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.fp-acc:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.fp-acc small { display: block; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fp-file { display: flex; align-items: center; gap: 9px; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 13px; cursor: pointer; }
+.fp-file:hover { background: var(--bg-2); }
+.fp-file.off { cursor: not-allowed; color: var(--muted); }
+.fp-file input { flex: none; accent-color: var(--accent); }
+.fp-file span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.fp-file small { flex: none; color: var(--muted); font-size: 12px; }
+.fp-empty { margin: 0; padding: 16px; color: var(--muted); font-size: 13px; }
+@media (max-width: 640px) { .fp-cols { grid-template-columns: 1fr; } .fp-list { height: 26vh; } }
 .tb-browser.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); background: color-mix(in srgb, var(--warn) 10%, transparent); }
 .tb-status.warn .tb-dot.on { background: var(--warn); }
 .tb-status.danger .tb-dot.on { background: var(--danger); }

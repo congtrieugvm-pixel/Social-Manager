@@ -8,27 +8,78 @@ import { root, siteKey, saveJson } from './storage.js';
 import { inEnglish } from './login.js';
 import { humanClick, idle, type Persona } from './human.js';
 
+const VIDEO_TYPES = ['.mp4', '.mov', '.webm'];
+/** The folder's videos in posting order (by file name). */
+async function folderVideos(folder: string | undefined) {
+  if (!folder || !isAbsolute(folder)) throw new Error('FOLDER_INVALID');
+  let entries;
+  try { entries = await readdir(folder, { withFileTypes: true }); }
+  catch { throw new Error('FOLDER_INVALID'); }
+  return entries.filter(f => f.isFile() && VIDEO_TYPES.includes(extname(f.name).toLowerCase())).sort((a, b) => a.name.localeCompare(b.name));
+}
+/** Where the used videos of this job's folder are recorded. */
+const ledgerOf = (origin: string, job: Job) => job.shared
+  ? join(root, 'posting', siteKey(origin, job.ownerId), 'shared', createHash('sha256').update(job.folder!.toLowerCase()).digest('hex').slice(0, 24))
+  : join(root, 'posting', siteKey(origin, job.ownerId), String(job.accountId));
+const receiptName = (video: string, info: { size: number; mtimeMs: number }) =>
+  createHash('sha256').update(JSON.stringify([video.toLowerCase(), info.size, info.mtimeMs])).digest('hex') + '.json';
+type Receipt = { state?: string; attempts?: number } | null;
+const readReceipt = (file: string) => readFile(file, 'utf8').then(t => JSON.parse(t) as Receipt, () => null);
+const retryable = (r: Receipt) => r?.state === 'retry' && (r.attempts ?? 1) < MAX_ATTEMPTS;
+
+export type FolderFile = { name: string; size: number };
+/** Most files listed to the web at once. */
+export const LIST_LIMIT = 500;
+/** "Chọn file": the videos of the folder that can still be posted, in posting order, and how many
+ *  were already used. Reads only — nothing is reserved. */
+export async function listVideos(origin: string, job: Job): Promise<{ files: FolderFile[]; total: number; used: number }> {
+  const videos = await folderVideos(job.folder);
+  const ledger = ledgerOf(origin, job);
+  const known = new Set(await readdir(ledger).catch(() => [] as string[]));
+  const files: FolderFile[] = []; let total = 0, used = 0;
+  for (const f of videos) {
+    const video = join(job.folder!, f.name);
+    let info;
+    try { info = await stat(video); } catch { continue; }
+    const receipt = receiptName(video, info);
+    if (known.has(receipt) && !retryable(await readReceipt(join(ledger, receipt)))) { used++; continue; }
+    total++;
+    if (files.length < LIST_LIMIT) files.push({ name: f.name, size: info.size });
+  }
+  return { files, total, used };
+}
+/** Split the list so each report stays small: reports travel in an HTTP header, where every
+ *  accented letter takes 6 characters. */
+export function fileChunks(files: FolderFile[], limit = 6000): FolderFile[][] {
+  const chunks: FolderFile[][] = [[]]; let size = 0;
+  for (const f of files) {
+    const n = JSON.stringify(f).replace(/[\u007f-\uffff]/g, '......').length + 1;
+    if (size + n > limit && chunks.at(-1)!.length) { chunks.push([]); size = 0; }
+    chunks.at(-1)!.push(f); size += n;
+  }
+  return chunks;
+}
+
+/** Take the next unused video of the folder — or, when the user chose the file for this account
+ *  (job.file), exactly that one: FILE_MISSING / FILE_USED instead of ever falling back to another. */
 export async function reserveVideo(origin: string, job: Job) {
-  if (!job.folder || !isAbsolute(job.folder)) throw new Error('FOLDER_INVALID');
   // A scenario's folder is one pool shared by every account: one ledger per FOLDER, so each video
   // goes to exactly one account (the 'wx' create below is atomic, even with windows in parallel).
   // Otherwise each account keeps its own ledger for its own folder.
-  const ledger = job.shared
-    ? join(root, 'posting', siteKey(origin, job.ownerId), 'shared', createHash('sha256').update(job.folder.toLowerCase()).digest('hex').slice(0, 24))
-    : join(root, 'posting', siteKey(origin, job.ownerId), String(job.accountId));
+  let videos = await folderVideos(job.folder);
+  if (job.file !== undefined) {
+    videos = videos.filter(f => f.name === job.file);
+    if (!videos.length) throw new Error('FILE_MISSING');
+  }
+  const ledger = ledgerOf(origin, job);
   await mkdir(ledger, { recursive: true });
-  let entries;
-  try { entries = await readdir(job.folder, { withFileTypes: true }); }
-  catch { throw new Error('FOLDER_INVALID'); }
-  for (const file of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!file.isFile() || !['.mp4', '.mov', '.webm'].includes(extname(file.name).toLowerCase())) continue;
-    const video = join(job.folder, file.name);
+  for (const file of videos) {
+    const video = join(job.folder!, file.name);
     // Several accounts share a scenario folder and may delete what they posted: a file listed a
     // moment ago can be gone now — skip it (it was someone else's), never fail the whole run.
     let info;
     try { info = await stat(video); } catch { continue; }
-    const key = createHash('sha256').update(JSON.stringify([video.toLowerCase(), info.size, info.mtimeMs])).digest('hex');
-    const receipt = join(ledger, key + '.json');
+    const receipt = join(ledger, receiptName(video, info));
     try {
       await writeFile(receipt, JSON.stringify({ jobId: job.id, state: 'reserved', file: file.name }), { flag: 'wx' });
       return { video, receipt, attempts: 0 };
@@ -39,19 +90,17 @@ export async function reserveVideo(origin: string, job: Job) {
     // Claim it under an exclusive lock file and re-read the receipt inside it, so two windows can
     // never take the same one (the receipt itself is never absent, so fresh 'wx' reservations
     // can't slip in either).
-    const readReceipt = () => readFile(receipt, 'utf8').then(t => JSON.parse(t) as { state?: string; attempts?: number }, () => null);
-    const retryable = (r: { state?: string; attempts?: number } | null) => r?.state === 'retry' && (r.attempts ?? 1) < MAX_ATTEMPTS;
-    if (!retryable(await readReceipt())) continue;
+    if (!retryable(await readReceipt(receipt))) continue;
     const lock = `${receipt}.lock`;
     if (!(await takeLock(lock))) continue; // another window is claiming it
     try {
-      const prev = await readReceipt();
+      const prev = await readReceipt(receipt);
       if (!retryable(prev)) continue;
       await writeFile(receipt, JSON.stringify({ jobId: job.id, state: 'reserved', file: file.name, attempts: prev!.attempts ?? 1 }));
       return { video, receipt, attempts: prev!.attempts ?? 1 };
     } finally { await unlink(lock).catch(() => {}); }
   }
-  throw new Error('FOLDER_EMPTY');
+  throw new Error(job.file !== undefined ? 'FILE_USED' : 'FOLDER_EMPTY');
 }
 const MAX_ATTEMPTS = 3;
 /** Create `lock` exclusively; a lock left behind by a crash (older than 10 min) is taken over. */

@@ -11,7 +11,7 @@ import { settings, saveSettings, validateOrigin, root, siteKey, saveJson, type S
 import { openSession, checkProxy, mainPage, type Job, type Report, type Session } from './browser.js';
 import { Operation } from './operation.js';
 import { readPassword } from './password.js';
-import { postVideo, saveDebug, type PostProgress } from './posting.js';
+import { postVideo, saveDebug, listVideos, fileChunks, type PostProgress } from './posting.js';
 import { opensOwnWindow } from './jobs.js';
 import { hidePosts, waitForLogin, type HideProgress } from './hide.js';
 import { browseFeed, type FeedProgress } from './feed.js';
@@ -23,7 +23,7 @@ import { checkRewards, rewardsText, type RewardsResult } from './rewards.js';
 import { inEnglish } from './login.js';
 import { ensureAutostart, disableAutostart, EXIT_NO_RESTART } from './autostart.js';
 
-const VERSION = '1.0.36';
+const VERSION = '1.0.37';
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function api<T>(s: Pick<Settings, 'origin'> & Partial<Settings>, route: string, body: unknown): Promise<T> {
   const payload = JSON.stringify(body).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
@@ -237,9 +237,10 @@ async function run() {
           if (shown) await saveDebug(shown, job, 'login', new Error((e instanceof Error ? e.message : String(e)) + ' · login: ' + JSON.stringify(active.login ?? null))).catch(() => {});
           throw e instanceof Error && e.message === 'HIDE_MANUAL' ? new Error('POST_MANUAL') : e;
         }
-        for (const when of times) {
+        for (const [i, when] of times.entries()) {
           video++;
-          try { await postVideo(s.origin, active, { ...job, scheduleAt: when ?? undefined }, task, progress); posted++; }
+          // "Chọn file": the files the user picked for this account, one per post, in that order.
+          try { await postVideo(s.origin, active, { ...job, scheduleAt: when ?? undefined, ...(job.files ? { file: job.files[i] ?? '' } : {}) }, task, progress); posted++; }
           catch (e) { lastError = e; break; } // stop on the first failure (e.g. folder ran out)
         }
         if (posted === 0) { const r = running.get(job.id); if (r) r.post = { posted: 0, total: times.length, video: Math.max(1, video) }; throw lastError instanceof Error ? lastError : new Error('POST_MANUAL'); }
@@ -247,6 +248,16 @@ async function run() {
         // Own key: a window this job opened reports its status under job.id every loop and would
         // overwrite (lose) this outcome before it is sent.
         reports.set(`${job.id}:post`, { jobId: job.id, done: true, post: { posted, total: times.length, ...(lastError instanceof Error ? { error: lastError.message } : {}) } });
+      }
+      else if (job.kind === 'list_files') {
+        // "Chọn file": the folder's unposted videos, for the web to pick from. A long list goes in
+        // parts, one per sync (the next one only after the server has the previous one).
+        const { files, total, used } = await listVideos(s.origin, job);
+        const chunks = fileChunks(files), key = `${job.id}:files`;
+        for (const [part, chunk] of chunks.entries()) {
+          while (reports.has(key)) { task.check(); await sleep(200); }
+          reports.set(key, { jobId: job.id, files: chunk, part, total, used, ...(part === chunks.length - 1 ? { done: true } : {}) });
+        }
       }
       else if (job.kind === 'check_proxy') reports.set(job.id, { jobId: job.id, done: true, ...await checkProxy(job, task) });
       else if (job.kind === 'hide') {
@@ -334,7 +345,7 @@ async function run() {
         if (stopped || Date.now() - lastLease > 90000 || !allowed.has(job.profileId!)) await close(job.profileId!);
       }
     } catch (e) {
-      const error = e instanceof Error && ['PROFILE_BUSY', 'INTERRUPTED', 'WRONG_PASSWORD', 'FOLDER_EMPTY', 'FOLDER_INVALID', 'POST_UNKNOWN', 'POST_MANUAL', 'POST_SCHEDULE_MANUAL', 'UPLOAD_FAILED', 'HIDE_MANUAL', 'HIDE_FAILED', 'FEED_MANUAL', 'FEED_FAILED', 'RENAME_FAILED', 'RENAME_TAKEN', 'RENAME_LIMIT', 'PASSWORD_FAILED', 'PASSWORD_UNKNOWN', 'PASSWORD_NO_MAIL', 'REWARDS_MANUAL', 'REWARDS_FAILED'].includes(e.message) ? e.message : job.proxy ? 'PROXY_FAILED' : 'BROWSER_FAILED';
+      const error = e instanceof Error && ['PROFILE_BUSY', 'INTERRUPTED', 'WRONG_PASSWORD', 'FOLDER_EMPTY', 'FOLDER_INVALID', 'FILE_MISSING', 'FILE_USED', 'POST_UNKNOWN', 'POST_MANUAL', 'POST_SCHEDULE_MANUAL', 'UPLOAD_FAILED', 'HIDE_MANUAL', 'HIDE_FAILED', 'FEED_MANUAL', 'FEED_FAILED', 'RENAME_FAILED', 'RENAME_TAKEN', 'RENAME_LIMIT', 'PASSWORD_FAILED', 'PASSWORD_UNKNOWN', 'PASSWORD_NO_MAIL', 'REWARDS_MANUAL', 'REWARDS_FAILED'].includes(e.message) ? e.message : job.proxy ? 'PROXY_FAILED' : 'BROWSER_FAILED';
       const was = running.get(job.id)?.post;
       finish(job, { ok: false, error, ...(was ? { posted: was.posted, total: was.total } : {}) });
       // A window this job opened keeps reporting its status under job.id; give the outcome its own key.

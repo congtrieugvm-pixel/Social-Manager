@@ -1,10 +1,11 @@
-import { and, eq, inArray, lt, gt, isNull, desc, asc, like, sql } from "drizzle-orm";
+import { and, eq, ne, inArray, lt, gt, isNull, desc, asc, like, sql } from "drizzle-orm";
 import { db } from "./db";
 import { accounts, groups, appUsers, browserProxies as proxies, browserDevices as devices, browserPairings as pairings, browserProfiles as profiles, browserJobs as jobs, browserProxyChecks as checks } from "./db/schema";
 import { encrypt, decrypt } from "./crypto";
 import { AuthError, findUserByUsername, verifyPassword } from "./auth";
 import { browserLoginAttempts, browserPosting, postScenarios, browserRegistrations as registrations } from './db/browser-schema';
 import { previewFiles } from './browser-preview';
+import { cleanFolderFiles, isVideoName, type FolderListing } from './folder-files';
 import { cleanRewards } from './rewards';
 
 export const now = () => Math.floor(Date.now() / 1000);
@@ -18,7 +19,7 @@ export const token = () => Array.from(crypto.getRandomValues(new Uint8Array(32))
 const pending = ["queued", "claimed"];
 const active = [...pending, "running"];
 const statuses = ["starting", "open", "needs_verification", "unverified", "logged_in", "wrong_account", "closed", "error", "interrupted"];
-const errorCodes = ["REWARDS_MANUAL", "REWARDS_FAILED", "PROXY_FAILED", "BROWSER_FAILED", "PROFILE_BUSY", "LOGIN_MANUAL", "WRONG_PASSWORD", "NETWORK", "INTERRUPTED", "CONFIG_CHANGED", "CLOSED", 'FOLDER_EMPTY', 'FOLDER_INVALID', 'POST_UNKNOWN', 'POST_MANUAL', 'POST_SCHEDULE_MANUAL', 'UPLOAD_FAILED', 'FILE_CHANGED', 'HIDE_MANUAL', 'HIDE_FAILED', 'FEED_MANUAL', 'FEED_FAILED', 'RENAME_FAILED', 'RENAME_TAKEN', 'RENAME_LIMIT', 'PASSWORD_FAILED', 'PASSWORD_UNKNOWN', 'PASSWORD_NO_MAIL'];
+const errorCodes = ["REWARDS_MANUAL", "REWARDS_FAILED", "PROXY_FAILED", "BROWSER_FAILED", "PROFILE_BUSY", "LOGIN_MANUAL", "WRONG_PASSWORD", "NETWORK", "INTERRUPTED", "CONFIG_CHANGED", "CLOSED", 'FOLDER_EMPTY', 'FOLDER_INVALID', 'FILE_MISSING', 'FILE_USED', 'POST_UNKNOWN', 'POST_MANUAL', 'POST_SCHEDULE_MANUAL', 'UPLOAD_FAILED', 'FILE_CHANGED', 'HIDE_MANUAL', 'HIDE_FAILED', 'FEED_MANUAL', 'FEED_FAILED', 'RENAME_FAILED', 'RENAME_TAKEN', 'RENAME_LIMIT', 'PASSWORD_FAILED', 'PASSWORD_UNKNOWN', 'PASSWORD_NO_MAIL'];
 const atLeast = (version: string, [a, b, c]: [number, number, number]) => {
   if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
   const [x, y, z] = version.split('.').map(Number);
@@ -138,7 +139,7 @@ export async function dashboard(owner: number, search: string, selected: number[
     db.select({ id: devices.id, name: devices.name, version: devices.version, lastSeenAt: devices.lastSeenAt, revoked: devices.revoked, maxWindows: devices.maxWindows }).from(devices).where(eq(devices.ownerUserId, owner)),
     db.select({ id: groups.id, name: groups.name, proxyId: groups.browserProxyId }).from(groups).where(eq(groups.ownerUserId, owner)),
     db.select().from(profiles).where(eq(profiles.ownerUserId, owner)),
-    db.select().from(jobs).where(eq(jobs.ownerUserId, owner)).orderBy(desc(jobs.createdAt)).limit(100),
+    db.select().from(jobs).where(and(eq(jobs.ownerUserId, owner), ne(jobs.kind, 'list_files'))).orderBy(desc(jobs.createdAt)).limit(100),
     db.select().from(checks).where(eq(checks.ownerUserId, owner)).orderBy(desc(checks.checkedAt)).limit(100),
   ]);
   const posting = await db.select().from(browserPosting).where(eq(browserPosting.ownerUserId, owner));
@@ -230,6 +231,47 @@ export async function saveScenario(owner: number, b: Record<string, unknown>) {
 export async function deleteScenario(owner: number, scenarioId: number) {
   await db.delete(postScenarios).where(and(eq(postScenarios.id, scenarioId), eq(postScenarios.ownerUserId, owner)));
   return { ok: true };
+}
+/** "Chọn file": ask the Windows machine which videos of a scenario's folder are still unposted.
+ *  The web then reads the answer with folderFiles(). */
+export async function requestFolderFiles(owner: number, b: Record<string, unknown>) {
+  const deviceId = str(b.deviceId, 40);
+  const [device] = await db.select().from(devices).where(and(eq(devices.id, deviceId), eq(devices.ownerUserId, owner), eq(devices.revoked, 0)));
+  if (!device || device.lastSeenAt < now() - 60) fail('Máy Windows chưa kết nối hoặc đang offline', 409);
+  if (!atLeast(device.version, PICK_FILES_VERSION)) fail(PICK_FILES_UPDATE, 409);
+  const [scenario] = await db.select().from(postScenarios).where(and(eq(postScenarios.id, id(b.scenarioId)), eq(postScenarios.ownerUserId, owner)));
+  if (!scenario) fail('Không tìm thấy kịch bản', 404);
+  // Lists are only read right after they are asked for: drop the old ones.
+  await db.delete(jobs).where(and(eq(jobs.ownerUserId, owner), eq(jobs.kind, 'list_files'), lt(jobs.createdAt, now() - 600)));
+  const jobId = uuid();
+  await db.insert(jobs).values({ id: jobId, ownerUserId: owner, deviceId, kind: 'list_files', payload: JSON.stringify({ folder: scenario.folder, shared: true }), createdAt: now(), expiresAt: now() + 120 });
+  return { jobId };
+}
+export async function folderFiles(owner: number, jobId: string) {
+  const [job] = await db.select().from(jobs).where(and(eq(jobs.id, jobId), eq(jobs.ownerUserId, owner), eq(jobs.kind, 'list_files')));
+  if (!job) fail('Không tìm thấy danh sách file', 404);
+  const list: FolderListing = job.result ? JSON.parse(job.result) : { parts: 0, files: [], total: 0, used: 0 };
+  const state = pending.includes(job.state) && job.expiresAt < now() ? 'expired' : job.state;
+  return { state, error: null, errorCode: job.error, files: state === 'done' ? list.files : [], total: list.total, used: list.used };
+}
+const PICK_FILES_VERSION: [number, number, number] = [1, 0, 37];
+const PICK_FILES_UPDATE = 'Cập nhật chương trình Windows lên 1.0.37 để chọn file cho từng tài khoản';
+/** The files the user picked per account ({accountId: [file names]}), checked: 1–10 plain video
+ *  names for each target, and no file for two posts. Null = not picking files (next unused video). */
+function pickedFiles(value: unknown, targets: number[]): Map<number, string[]> | null {
+  if (value == null) return null;
+  if (!isRecord(value)) fail('Danh sách file không hợp lệ');
+  const picked = new Map<number, string[]>(), taken = new Set<string>();
+  for (const target of targets) {
+    const names = value[String(target)];
+    if (!Array.isArray(names) || !names.length || names.length > 10 || !names.every(isVideoName)) fail('Mỗi tài khoản cần chọn từ 1 đến 10 file video');
+    for (const name of names) {
+      if (taken.has(name.toLowerCase())) fail(`File "${name}" được chọn hai lần`);
+      taken.add(name.toLowerCase());
+    }
+    picked.set(target, names);
+  }
+  return picked;
 }
 export async function savePosting(owner: number, b: Record<string, unknown>) {
   const targets = ids(b.ids);
@@ -548,6 +590,16 @@ export async function queue(owner: number, b: Record<string, unknown>) {
     ? (await db.select().from(postScenarios).where(and(eq(postScenarios.id, id(b.scenarioId)), eq(postScenarios.ownerUserId, owner))))[0] ?? fail('Không tìm thấy kịch bản', 404)
     : null;
   const targets = kind === "check_proxy" ? [id(b.proxyId)] : ids(b.ids);
+  // "Chọn file": exact files per account. An older agent ignores them and would post other videos.
+  const picked = kind === 'post' ? pickedFiles(b.files, targets) : null;
+  if (picked && !scenario) fail('Chọn kịch bản đăng');
+  if (picked && !atLeast(device.version, PICK_FILES_VERSION)) fail(PICK_FILES_UPDATE, 409);
+  // Files already promised to a post that has not finished yet.
+  const promised = new Set<string>();
+  if (picked) for (const j of await db.select({ payload: jobs.payload }).from(jobs).where(and(eq(jobs.deviceId, deviceId), eq(jobs.kind, 'post'), inArray(jobs.state, active)))) {
+    const waiting = JSON.parse(j.payload ?? '{}') as { folder?: string; files?: string[] };
+    if (waiting.files && waiting.folder?.toLowerCase() === scenario!.folder.toLowerCase()) for (const f of waiting.files) promised.add(f.toLowerCase());
+  }
   const outstanding = await db.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.deviceId, deviceId), inArray(jobs.state, pending)));
   if (outstanding.length + targets.length > 40) fail("Hàng đợi đầy. Hãy đợi hoặc hủy lệnh cũ.", 409);
   const result: Array<{ id: number; ok: boolean; error?: string }> = [];
@@ -623,7 +675,10 @@ export async function queue(owner: number, b: Record<string, unknown>) {
           // or schedule (a specific time, or random minutes inside a daily window), and optionally
           // delete each file after it succeeds. scheduleAts holds one time per post (null = now).
           const deleteAfter = scenario ? scenario.deleteAfter === 1 : b.deleteAfter === true;
-          const count = Math.min(10, Math.max(1, Math.floor(Number(scenario ? scenario.perAccount : b.perAccount) || 1)));
+          const files = picked?.get(target);
+          const clash = files?.find(f => promised.has(f.toLowerCase()));
+          if (clash) fail(`File "${clash}" đang chờ đăng ở lệnh khác`, 409);
+          const count = files ? files.length : Math.min(10, Math.max(1, Math.floor(Number(scenario ? scenario.perAccount : b.perAccount) || 1)));
           const mode = scenario ? scenario.timeMode : typeof b.scheduleMode === 'string' ? b.scheduleMode : 'now';
           const accountOffset = result.length * 60; // stagger accounts 1 phút
           const scheduleAts: Array<number | null> = [];
@@ -662,7 +717,7 @@ export async function queue(owner: number, b: Record<string, unknown>) {
           if ((scheduled || deleteAfter) && !atLeast(device.version, [1, 0, 13])) fail('Cập nhật chương trình Windows lên 1.0.13 để lên lịch / xóa file', 409);
           if (count > 1 && !atLeast(device.version, [1, 0, 14])) fail('Cập nhật chương trình Windows lên 1.0.14 để đăng nhiều bài mỗi tài khoản', 409);
           // shared: the scenario's folder is one pool for every account (agent keeps one ledger per folder).
-          payload = JSON.stringify({ folder: settings.folder, caption: settings.caption, scheduleAt: scheduleAts[0], scheduleAts, deleteAfter, shared: !!scenario });
+          payload = JSON.stringify({ folder: settings.folder, caption: settings.caption, scheduleAt: scheduleAts[0], scheduleAts, deleteAfter, shared: !!scenario, ...(files ? { files } : {}) });
         }
       }
       // "Đóng khi xong": once this task ends and the account has nothing else queued, sync closes its window.
@@ -804,6 +859,17 @@ export async function sync(device: Device, b: Record<string, unknown>) {
       if (r.done === true) {
         const files = previewFiles(r.files);
         await db.update(jobs).set({ state: files.length ? 'done' : 'error', result: JSON.stringify(files), error: files.length ? null : code(r.error ?? 'FOLDER_EMPTY') }).where(eq(jobs.id, job.id));
+        finished.add(job.id);
+      }
+    } else if (job.kind === 'list_files') {
+      // The folder's videos arrive in parts; one sent again after a lost answer is not added twice.
+      const list: FolderListing = job.result ? JSON.parse(job.result) : { parts: 0, files: [], total: 0, used: 0 };
+      if (Array.isArray(r.files) && r.part === list.parts) {
+        const next = { parts: list.parts + 1, files: [...list.files, ...cleanFolderFiles(r.files)].slice(0, 1000), total: Math.max(0, Math.floor(Number(r.total) || 0)), used: Math.max(0, Math.floor(Number(r.used) || 0)) };
+        await db.update(jobs).set({ result: JSON.stringify(next) }).where(eq(jobs.id, job.id));
+      }
+      if (r.done === true) {
+        await db.update(jobs).set({ state: r.error ? 'error' : 'done', error: r.error ? code(r.error) : null }).where(eq(jobs.id, job.id));
         finished.add(job.id);
       }
     } else if (job.kind === "check_proxy") {
@@ -1007,7 +1073,11 @@ export async function claim(device: Device, jobId: string) {
       const p = await proxyFor(device.ownerUserId, j.proxyId!);
       if (!p.enabled || String(p.revision) !== j.configKey) fail("Cấu hình proxy đã đổi", 409);
       payload = { proxy: await proxySecret(p) };
+    } else if (j.kind === 'list_files') {
+      payload = JSON.parse(j.payload!);
     } else {
+      // The program was replaced by an older one after the files were picked: it would post others.
+      if (j.kind === 'post' && JSON.parse(j.payload!).files && !atLeast(device.version, PICK_FILES_VERSION)) fail(PICK_FILES_UPDATE, 409);
       const e = await effective(device.ownerUserId, j.accountId!);
       let [p] = await db.select().from(profiles).where(eq(profiles.accountId, j.accountId!));
       // Ẩn bài / Lướt feed / Đăng bài reuse a window already open on this device (its open job still

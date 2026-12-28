@@ -4,7 +4,7 @@
 // limits and checks), so Claude can do exactly what the user can do on the web — no more.
 
 import { parseRewardsDetail, REWARDS_STATUSES } from "./rewards";
-import { and, asc, desc, eq, inArray, like, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, like, ne, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { accounts, groups, statuses, browserProfiles as profiles, browserProxies as proxies, browserJobs as jobs } from "@/lib/db/schema";
 import { AuthError } from "@/lib/auth";
@@ -205,7 +205,7 @@ export const TOOLS: Tool[] = [
     inputSchema: obj({ active_only: { type: "boolean", default: false }, limit: { type: "integer", minimum: 1, maximum: 100, default: 30 } }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     run: async (owner, a) => {
-      const where = [eq(jobs.ownerUserId, owner)];
+      const where = [eq(jobs.ownerUserId, owner), ne(jobs.kind, "list_files")];
       if (a.active_only === true) where.push(inArray(jobs.state, ["queued", "claimed", "running"]));
       const rows = await db.select({ id: jobs.id, kind: jobs.kind, state: jobs.state, error: jobs.error, result: jobs.result, step: jobs.step, createdAt: jobs.createdAt, accountId: jobs.accountId, username: accounts.username })
         .from(jobs).leftJoin(accounts, eq(accounts.id, jobs.accountId)).where(and(...where)).orderBy(desc(jobs.createdAt))

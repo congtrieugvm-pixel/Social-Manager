@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { reserveVideo, postVideo, waitForUpload, uploadSlot, UPLOADS_PER_PROXY, clearDraft, DRAFT_DB } from '../dist/posting.js';
+import { listVideos, fileChunks, reserveVideo, postVideo, waitForUpload, uploadSlot, UPLOADS_PER_PROXY, clearDraft, DRAFT_DB } from '../dist/posting.js';
 import { personaFor } from '../dist/human.js';
 import { Operation } from '../dist/operation.js';
 import { navigateAccount } from '../dist/login.js';
@@ -31,6 +31,31 @@ test('without a saved session the login form is opened directly (no home-page re
   await navigateAccount(navPage(false, urls), false, 'fixture', 'password', true);
   assert.equal(urls[0], 'https://www.tiktok.com/login/phone-or-email/email?lang=en');
   assert.ok(urls.every(u => u.includes('/login/')), 'never visits the home page first');
+});
+test('chosen files: listed without reserving, taken exactly, never replaced by another video', async () => {
+  const folder = await mkdtemp(join(tmpdir(), 'sm-pick-fixture-'));
+  for (const n of ['01.mp4', '02.MOV', 'Tập 3.mp4', 'note.txt']) await writeFile(join(folder, n), 'fixture');
+  const origin = 'https://fixture.invalid', base = { kind: 'post', ownerId: Date.now(), folder, shared: true };
+  const names = async () => (await listVideos(origin, base)).files.map(f => f.name);
+  assert.deepEqual(await names(), ['01.mp4', '02.MOV', 'Tập 3.mp4']);
+  const third = await reserveVideo(origin, { ...base, id: 'a', accountId: 1, file: 'Tập 3.mp4' });
+  assert.equal(third.video, join(folder, 'Tập 3.mp4'));
+  await assert.rejects(reserveVideo(origin, { ...base, id: 'b', accountId: 2, file: 'Tập 3.mp4' }), /FILE_USED/);
+  for (const file of ['gone.mp4', 'note.txt', '', '..\\01.mp4']) await assert.rejects(reserveVideo(origin, { ...base, id: 'c', accountId: 2, file }), /FILE_MISSING/);
+  assert.deepEqual(await names(), ['01.mp4', '02.MOV']);
+  assert.equal((await listVideos(origin, base)).used, 1);
+  // A video TikTok never received may be chosen again.
+  await writeFile(third.receipt, JSON.stringify({ state: 'retry', attempts: 1 }));
+  assert.equal((await names()).length, 3);
+  // The automatic split skips what was chosen.
+  await reserveVideo(origin, { ...base, id: 'd', accountId: 1, file: '01.mp4' });
+  assert.equal((await reserveVideo(origin, { ...base, id: 'e', accountId: 2 })).video, join(folder, '02.MOV'));
+  await assert.rejects(listVideos(origin, { ...base, folder: join(folder, 'none') }), /FOLDER_INVALID/);
+  const many = Array.from({ length: 300 }, (_, i) => ({ name: `Tập phim số ${i} – đặc biệt.mp4`, size: 1e8 + i }));
+  const chunks = fileChunks(many);
+  assert.deepEqual(chunks.flat(), many);
+  assert.ok(chunks.every(c => JSON.stringify(c).replace(/[\u007f-\uffff]/g, '......').length < 6100));
+  assert.deepEqual(fileChunks([]), [[]]);
 });
 test('a shared scenario folder gives each video to exactly one account, even in parallel', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'sm-shared-fixture-'));

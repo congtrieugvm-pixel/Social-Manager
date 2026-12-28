@@ -2,10 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { AtSign, BadgeDollarSign, ChevronDown, Clapperboard, Download, EyeOff, Globe, Loader2, Monitor, Pencil, Play, Send, ShieldCheck, Shuffle, Square } from "lucide-react";
+import { AtSign, BadgeDollarSign, ChevronDown, Clapperboard, Download, EyeOff, FileVideo, Globe, Loader2, Monitor, Pencil, Play, Send, ShieldCheck, Shuffle, Square } from "lucide-react";
 import { postJson, safeJson } from "@/lib/req-body";
 import { confirmDialog, notify } from "./notify";
 import { PostDialog } from "./post-dialog";
+import { FilePickDialog } from "./file-pick-dialog";
+import { chunkByFiles, type FilePicks } from "@/lib/folder-files";
 import { parsePostProgress, postProgressText } from "@/lib/post-progress";
 import { AGENT_RELEASE, agentOutdated } from "@/lib/agent-release";
 import { REWARDS_LABEL, rewardsBadgeText, type RewardsDetail, type RewardsStatus } from "@/lib/rewards";
@@ -60,6 +62,7 @@ const ERROR_TEXT: Record<string, string> = {
   POST_UNKNOWN: "Đã bấm Đăng nhưng chưa thấy TikTok xác nhận — kiểm tra trang cá nhân trước khi đăng lại",
   POST_SCHEDULE_MANUAL: "Không đặt được giờ lên lịch — đã dừng để không đăng sai giờ",
   FOLDER_EMPTY: "Thư mục đã hết video chưa đăng", FOLDER_INVALID: "Không tìm thấy thư mục trên máy Windows",
+  FILE_MISSING: "Không còn file đã chọn trong thư mục — chọn lại file", FILE_USED: "File đã chọn đã được đăng rồi — chọn file khác",
   UPLOAD_FAILED: "TikTok tải video lên không được (đã tự thử lại) hoặc quá chậm — thường do mạng/proxy; video được trả lại hàng chờ để đăng lần sau",
 };
 const KIND_TEXT: Record<Kind, string> = { open: "mở trình duyệt", close: "đóng trình duyệt", hide: "ẩn bài", feed: "lướt feed", post: "đăng bài", rename: "đổi username", rewards: "kiểm tra Creator Rewards" };
@@ -285,9 +288,12 @@ export function useTikTokBrowser(usernames: (id: number) => string | undefined) 
     const failed: string[] = [];
     let sent = 0;
     try {
-      for (let i = 0; i < targets.length; i += 20) {
-        const chunk = targets.slice(i, i + 20);
-        const body = { kind, ids: chunk, deviceId: device.id, autofill: true, ...(WORK_KINDS.includes(kind) && closeWhenDone ? { closeWhenDone: true } : {}), ...extra };
+      // "Chọn file": each request carries only its own accounts' files.
+      const files = extra.files as FilePicks | undefined;
+      const chunks: number[][] = files ? chunkByFiles(targets, files) : [];
+      if (!files) for (let i = 0; i < targets.length; i += 20) chunks.push(targets.slice(i, i + 20));
+      for (const chunk of chunks) {
+        const body = { kind, ids: chunk, deviceId: device.id, autofill: true, ...(WORK_KINDS.includes(kind) && closeWhenDone ? { closeWhenDone: true } : {}), ...extra, ...(files ? { files: Object.fromEntries(chunk.map((id) => [id, files[id]])) } : {}) };
         let res = await postJson("/api/browser/jobs", body);
         // Cloudflare may stop a request that runs over the Free plan's CPU limit (HTML 502/503).
         // The server only writes jobs at the very end and de-duplicates them, so one retry is safe.
@@ -399,9 +405,15 @@ function BrowserRunMenu({ browser, ids, reason }: { browser: TikTokBrowser; ids:
   const [open, setOpen] = useState(false);
   const [running, setRunning] = useState(false);
   const [pick, setPick] = useState<Record<Feature, boolean>>({ rename: false, rewards: false, hide: false, post: false, feed: false });
-  const [scenarios, setScenarios] = useState<Array<{ id: number; name: string; perAccount: number }> | null>(null);
+  const [scenarios, setScenarios] = useState<Array<{ id: number; name: string; perAccount: number; folder: string }> | null>(null);
   const [scenarioId, setScenarioId] = useState<number | null>(null);
   const [editingScenario, setEditingScenario] = useState(false);
+  // "Chọn file cho từng tài khoản": the picks belong to one scenario (folder) on one machine.
+  const [pickFiles, setPickFiles] = useState(false);
+  const [pickingFiles, setPickingFiles] = useState(false);
+  const [picks, setPicks] = useState<FilePicks>({});
+  const folder = scenarios?.find((s) => s.id === scenarioId)?.folder;
+  useEffect(() => { setPicks({}); }, [scenarioId, folder, device?.id]);
   const [feedMin, setFeedMin] = useState(5);
   const [likePct, setLikePct] = useState(15);
   const [names, setNames] = useState("");
@@ -409,7 +421,7 @@ function BrowserRunMenu({ browser, ids, reason }: { browser: TikTokBrowser; ids:
   const wrap = useRef<HTMLDivElement>(null);
 
   const loadScenarios = useCallback(async (pickId?: number) => {
-    const data = await safeJson<{ scenarios: Array<{ id: number; name: string; perAccount: number }> }>(await fetch("/api/browser/scenarios", { cache: "no-store" }));
+    const data = await safeJson<{ scenarios: Array<{ id: number; name: string; perAccount: number; folder: string }> }>(await fetch("/api/browser/scenarios", { cache: "no-store" }));
     const list = data.scenarios ?? [];
     setScenarios(list);
     setScenarioId((cur) => pickId ?? (list.some((s) => s.id === cur) ? cur : list[0]?.id ?? null));
@@ -418,11 +430,11 @@ function BrowserRunMenu({ browser, ids, reason }: { browser: TikTokBrowser; ids:
   // Close on a click outside or Escape (not while the scenario dialog is on top).
   useEffect(() => {
     if (!open) return;
-    const down = (e: MouseEvent) => { if (!editingScenario && wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false); };
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !editingScenario) setOpen(false); };
+    const down = (e: MouseEvent) => { if (!editingScenario && !pickingFiles && wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !editingScenario && !pickingFiles) setOpen(false); };
     document.addEventListener("mousedown", down); window.addEventListener("keydown", key);
     return () => { document.removeEventListener("mousedown", down); window.removeEventListener("keydown", key); };
-  }, [open, editingScenario]);
+  }, [open, editingScenario, pickingFiles]);
 
   // Đổi username: one name per selected account, in order; missing ones = prefix + 4 random digits.
   const nameList = names.split(/\r?\n/).map((s) => s.trim().replace(/^@/, "")).filter(Boolean);
@@ -431,7 +443,11 @@ function BrowserRunMenu({ browser, ids, reason }: { browser: TikTokBrowser; ids:
     : planned.find((p) => !p.to) ? `Thiếu username mới cho @${planned.find((p) => !p.to)!.from} — thêm dòng hoặc điền tiền tố`
     : planned.find((p) => !USERNAME_RULE.test(p.to.replace(/#/g, "0"))) ? `Username “${planned.find((p) => !USERNAME_RULE.test(p.to.replace(/#/g, "0")))!.to}” không hợp lệ (2–24 ký tự: chữ, số, _ và .)`
     : null;
-  const problem = renameProblem ?? (pick.post && !scenarioId ? "Chọn kịch bản đăng" : null);
+  const withFiles = ids.filter((id) => picks[id]?.length);
+  const canPickFiles = !!device && versionAtLeast(device.version, [1, 0, 37]);
+  const problem = renameProblem ?? (!pick.post ? null : !scenarioId ? "Chọn kịch bản đăng"
+    : pickFiles && !canPickFiles ? "Cập nhật chương trình Windows lên 1.0.37 để chọn file cho từng tài khoản"
+    : pickFiles && !withFiles.length ? "Chọn file cho ít nhất một tài khoản" : null);
   const toggle = (k: Feature) => setPick((p) => ({ ...p, [k]: !p[k] }));
 
   async function go() {
@@ -443,10 +459,11 @@ function BrowserRunMenu({ browser, ids, reason }: { browser: TikTokBrowser; ids:
     setRunning(true);
     const done: string[] = [], errors: string[] = [];
     try {
-      const step = async (label: string, kind: Kind, extra: Record<string, unknown>) => {
-        const r = await run(kind, ids, extra, true);
+      const step = async (label: string, kind: Kind, extra: Record<string, unknown>, targets = ids) => {
+        const r = await run(kind, targets, extra, true);
         if (r?.sent) done.push(`${label} (${r.sent})`);
         if (r?.failed.length) errors.push(...r.failed.map((f) => `${label}: ${f}`));
+        return !!r && !r.failed.length;
       };
       // Only the Creator Rewards check, closing each window after: the check opens and closes its own
       // windows, so any number of accounts goes through the machine's window limit by itself.
@@ -457,7 +474,8 @@ function BrowserRunMenu({ browser, ids, reason }: { browser: TikTokBrowser; ids:
       if (pick.hide) await step("Ẩn bài", "hide", { order: 3 });
       if (pick.post) {
         const midnight = new Date(); midnight.setHours(0, 0, 0, 0); // times are this browser's local day
-        await step("Đăng bài", "post", { order: 4, scenarioId, dayEpoch: Math.floor(midnight.getTime() / 1000) });
+        const allSent = await step("Đăng bài", "post", { order: 4, scenarioId, dayEpoch: Math.floor(midnight.getTime() / 1000), ...(pickFiles ? { files: picks } : {}) }, pickFiles ? withFiles : ids);
+        if (pickFiles && allSent) setPicks({}); // these files are taken now
       }
       if (pick.feed) await step("Lướt feed", "feed", { order: 5, durationMs: feedMin * 60000, likeRate: likePct / 100 });
     } finally { setRunning(false); }
@@ -494,7 +512,7 @@ function BrowserRunMenu({ browser, ids, reason }: { browser: TikTokBrowser; ids:
 
           <label className={`tb-run-row${pick.hide ? " on" : ""}`}><input type="checkbox" checked={pick.hide} onChange={() => toggle("hide")} /><EyeOff size={14} aria-hidden="true" /><span>Ẩn bài<small>Chuyển TOÀN BỘ bài công khai sang Chỉ mình tôi</small></span></label>
 
-          <label className={`tb-run-row${pick.post ? " on" : ""}`}><input type="checkbox" checked={pick.post} onChange={() => toggle("post")} /><Send size={14} aria-hidden="true" /><span>Đăng bài<small>Theo kịch bản: thư mục chung, số bài mỗi tài khoản, giờ đăng</small></span></label>
+          <label className={`tb-run-row${pick.post ? " on" : ""}`}><input type="checkbox" checked={pick.post} onChange={() => toggle("post")} /><Send size={14} aria-hidden="true" /><span>Đăng bài<small>Theo kịch bản, hoặc chọn file riêng cho từng tài khoản</small></span></label>
           {pick.post && <div className="tb-run-params">
             <label className="tb-run-field">Kịch bản
               <select className="input" value={scenarioId ?? ""} onChange={(e) => setScenarioId(Number(e.target.value) || null)}>
@@ -503,6 +521,15 @@ function BrowserRunMenu({ browser, ids, reason }: { browser: TikTokBrowser; ids:
                 {scenarios?.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.perAccount} bài/TK</option>)}
               </select></label>
             <button type="button" className="btn btn-quiet" onClick={() => setEditingScenario(true)}><Pencil size={13} aria-hidden="true" />Sửa / tạo kịch bản</button>
+            <label className="tb-run-field">Video đăng
+              <select className="input" value={pickFiles ? "pick" : "auto"} onChange={(e) => setPickFiles(e.target.value === "pick")}>
+                <option value="auto">Tự chia từ thư mục của kịch bản</option>
+                <option value="pick">Chọn file cho từng tài khoản</option>
+              </select></label>
+            {pickFiles && <>
+              <button type="button" className="btn" disabled={!scenarioId || !canPickFiles} onClick={() => setPickingFiles(true)}><FileVideo size={14} aria-hidden="true" />{withFiles.length ? "Sửa file đã chọn" : "Chọn file"}</button>
+              {withFiles.length > 0 && <small>Đã chọn {withFiles.reduce((n, id) => n + picks[id].length, 0)} file cho {withFiles.length}/{ids.length} tài khoản{withFiles.length < ids.length ? " — tài khoản chưa có file sẽ không đăng" : ""}. Giờ đăng và caption theo kịch bản.</small>}
+            </>}
           </div>}
 
           <label className={`tb-run-row${pick.feed ? " on" : ""}`}><input type="checkbox" checked={pick.feed} onChange={() => toggle("feed")} /><Clapperboard size={14} aria-hidden="true" /><span>Lướt feed<small>Xem For You như người thật, thỉnh thoảng thả tim</small></span></label>
@@ -527,6 +554,11 @@ function BrowserRunMenu({ browser, ids, reason }: { browser: TikTokBrowser; ids:
       {editingScenario && device && (
         <PostDialog pickOnly count={ids.length} deviceName={device.name} onClose={() => { setEditingScenario(false); void loadScenarios(); }}
           onPost={async (id) => { await loadScenarios(id); }} />
+      )}
+      {pickingFiles && device && scenarioId && (
+        <FilePickDialog accounts={ids.map((id) => ({ id, username: usernames(id) ?? `#${id}` }))} deviceId={device.id} deviceName={device.name}
+          scenarioId={scenarioId} perAccount={scenarios?.find((s) => s.id === scenarioId)?.perAccount ?? 1} initial={picks}
+          onClose={() => setPickingFiles(false)} onSave={(next) => { setPicks(next); setPickingFiles(false); }} />
       )}
     </div>
   );

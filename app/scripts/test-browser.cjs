@@ -261,6 +261,60 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     sync = await s.sync(device, { runId: 'par', capacity: 3, knownJobs: [...known, sync.jobs[0].id] });
     assert.equal(sync.jobs.length, 1);
   });
+  await test('chọn file: list from the machine in parts, exact files per account, old agents refused', async () => {
+    sqlite.exec("INSERT INTO accounts(id,owner_user_id,username) VALUES (960,1,'f1'),(961,1,'f2'),(962,1,'f3')");
+    const enrolled = await s.enroll({ code: (await s.createPairing(1)).code, name: 'files fixture', version: '1.0.36' });
+    const upd = async v => { await s.sync(await s.authenticateDevice(req(enrolled.token)), { runId: 'f', version: v, capacity: 0, slots: 0 }); return s.authenticateDevice(req(enrolled.token)); };
+    let device = await upd('1.0.36');
+    const sc = (await s.saveScenario(1, { name: 'Chọn file', folder: 'D:\\Pick', timeMode: 'now', perAccount: 3 })).id;
+    const send = (files, ids, extra = {}) => s.queue(1, { deviceId: device.id, kind: 'post', ids, scenarioId: sc, files, ...extra });
+    await assert.rejects(s.requestFolderFiles(1, { deviceId: device.id, scenarioId: sc }), e => e.status === 409 && /1\.0\.37/.test(e.message));
+    await assert.rejects(send({ 960: ['a.mp4'] }, [960]), e => e.status === 409 && /1\.0\.37/.test(e.message));
+    device = await upd('1.0.37');
+    const { jobId } = await s.requestFolderFiles(1, { deviceId: device.id, scenarioId: sc });
+    await assert.rejects(s.requestFolderFiles(2, { deviceId: device.id, scenarioId: sc }));
+    await assert.rejects(s.folderFiles(2, jobId), e => e.status === 404);
+    const handed = await s.sync(device, { runId: 'f', capacity: 0, slots: 1 });
+    assert.deepEqual(handed.jobs.map(j => j.kind), ['list_files'], 'needs no window');
+    const claimed = await s.claim(device, jobId);
+    assert.equal(claimed.folder, 'D:\\Pick'); assert.equal(claimed.shared, true); assert.equal(claimed.profileId, undefined);
+    const report = r => s.sync(device, { runId: 'f', capacity: 0, slots: 0, knownJobs: [jobId], reports: [{ jobId, total: 3, used: 2, ...r }] });
+    const first = { files: [{ name: 'a.mp4', size: 5 }, { name: '..\\x.mp4', size: 5 }, { name: 'Tập 2.mp4', size: 6 }], part: 0 };
+    await report(first); await report(first); // sent again after a lost answer
+    assert.deepEqual((await s.folderFiles(1, jobId)).files, []);
+    await report({ files: [{ name: 'c.mov', size: 7 }], part: 1, done: true });
+    const list = await s.folderFiles(1, jobId);
+    assert.equal(list.state, 'done'); assert.deepEqual(list.files.map(f => f.name), ['a.mp4', 'Tập 2.mp4', 'c.mov']); assert.equal(list.used, 2);
+    assert.equal((await s.dashboard(1, '', [])).jobs.some(j => j.kind === 'list_files'), false);
+
+    for (const bad of [{ 960: [] }, { 960: ['..\\a.mp4'] }, { 960: ['a.txt'] }, { 960: ['a.mp4', 'A.mp4'] }, {}]) await assert.rejects(send(bad, [960]), e => e.status === 400);
+    await assert.rejects(send({ 960: ['a.mp4'], 961: ['a.mp4'] }, [960, 961]), e => e.status === 400);
+    assert.equal((await send({ 960: ['c.mov', 'a.mp4'], 961: ['Tập 2.mp4'] }, [960, 961])).results.every(r => r.ok), true);
+    const again = await send({ 962: ['a.mp4'] }, [962]);
+    assert.match(again.results[0].error, /đang chờ đăng/);
+    const posts = Object.fromEntries(row('browser_jobs').filter(j => j.kind === 'post' && [960, 961, 962].includes(j.account_id)).map(j => [j.account_id, j]));
+    assert.deepEqual(Object.keys(posts), ['960', '961']);
+    assert.deepEqual(JSON.parse(posts[960].payload).files, ['c.mov', 'a.mp4']);
+    assert.deepEqual(JSON.parse(posts[960].payload).scheduleAts, [null, null], 'one post per file, not perAccount');
+    // The agent gets exactly the files of the account it posts for.
+    sqlite.exec("UPDATE browser_jobs SET state='claimed' WHERE kind='post' AND account_id IN (960,961)");
+    assert.deepEqual((await s.claim(device, posts[961].id)).files, ['Tập 2.mp4']);
+    device = await upd('1.0.36');
+    await assert.rejects(s.claim(device, posts[960].id), e => e.status === 409, 'an older agent never gets it');
+    // Without files the scenario still splits its folder as before.
+    await s.queue(1, { deviceId: device.id, kind: 'post', ids: [962], scenarioId: sc });
+    const auto = JSON.parse(row('browser_jobs').find(j => j.kind === 'post' && j.account_id === 962).payload);
+    assert.equal(auto.files, undefined); assert.equal(auto.scheduleAts.length, 3);
+    // Picking helpers of the dialog.
+    const h = load('src/lib/folder-files.ts');
+    let picks = h.togglePick({}, 960, 'b'); assert.deepEqual(h.togglePick(picks, 961, 'b'), picks, 'taken by another account');
+    picks = h.autoFill(picks, [960, 961], ['a', 'b', 'c', 'd'].map(name => ({ name, size: 1 })), 2);
+    assert.deepEqual(picks, { 960: ['b', 'a'], 961: ['c', 'd'] });
+    const many = Array.from({ length: 45 }, (_, i) => i + 1), long = Object.fromEntries(many.map(i => [i, ['ế'.repeat(200) + i + '.mp4']]));
+    const chunks = h.chunkByFiles(many, long); assert.deepEqual(chunks.flat(), many); assert.ok(chunks.length > 3);
+    assert.deepEqual(h.chunkByFiles(many, {}).map(c => c.length), [20, 20, 5]);
+    sqlite.exec("DELETE FROM browser_jobs WHERE account_id IN (960,961,962) OR kind='list_files'; DELETE FROM post_scenarios");
+  });
   await test('posting scenario: shared folder, window kept open and reused, queued posts, room made, saved login', async () => {
     sqlite.exec("INSERT INTO accounts(id,owner_user_id,username,enc_password) VALUES (30,1,'s1',NULL),(31,1,'s2',NULL),(32,1,'s3',NULL)");
     const pair = await s.createPairing(1);
