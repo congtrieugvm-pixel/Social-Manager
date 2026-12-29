@@ -628,8 +628,9 @@ export default function InsightPage() {
     if (filter === g.id) chooseFilter("all");
   }
 
-  async function assign(pageIds: string[], groupId: number | null) {
-    if (pageIds.length === 0) return;
+  /** Move pages to a group (null = "Chưa phân nhóm"). False when the server refused. */
+  async function assign(pageIds: string[], groupId: number | null): Promise<boolean> {
+    if (pageIds.length === 0) return false;
     const before = assignments;
     setAssignments((prev) => {
       const next = { ...prev };
@@ -643,10 +644,15 @@ export default function InsightPage() {
     if (!r.ok) {
       setAssignments(before);
       setNotice({ tone: "err", text: r.data.error ?? "Không gán được nhóm" });
-      return;
+      return false;
     }
     const g = groupId === null ? null : groupsRef.current.find((x) => x.id === groupId);
     setNotice({ tone: "ok", text: `Đã chuyển ${pageIds.length} Trang vào ${g ? `nhóm “${groupLabel(g, new Map(groupsRef.current.map((x) => [x.id, x])))}”` : "“Chưa phân nhóm”"}.` });
+    return true;
+  }
+
+  async function moveChecked(groupId: number | null) {
+    if (await assign([...checked], groupId)) setChecked(new Set());
   }
 
   // --- aggregates for the chosen range ---------------------------------------
@@ -1092,7 +1098,7 @@ export default function InsightPage() {
               )}
 
               {checked.size > 0 && (
-                <div className="card insight-bulk">
+                <div className="card insight-bulk only-wide">
                   <span className="mono" style={{ fontSize: 11, color: "var(--accent)" }}>
                     Đã chọn {checked.size} Trang
                   </span>
@@ -1100,10 +1106,7 @@ export default function InsightPage() {
                     groups={groups}
                     value={undefined}
                     placeholder="Chuyển vào nhóm…"
-                    onChange={async (gid) => {
-                      await assign([...checked], gid);
-                      setChecked(new Set());
-                    }}
+                    onChange={(gid) => void moveChecked(gid)}
                     onCreate={createGroup}
                   />
                   <button className="btn" style={smallBtn} onClick={() => setChecked(new Set())}>
@@ -1115,6 +1118,17 @@ export default function InsightPage() {
               <section className="section">
                 {/* Phones: one card per Page; sorting via a picker instead of column heads. */}
                 <div className="m-list only-phone">
+                  <label className="m-selectall-box">
+                    <input
+                      type="checkbox"
+                      checked={allChecked}
+                      ref={(el) => {
+                        if (el) el.indeterminate = checked.size > 0 && !allChecked;
+                      }}
+                      onChange={toggleAll}
+                    />
+                    <span>{allChecked ? "Bỏ chọn tất cả" : `Chọn tất cả (${tableRows.length}) để chuyển nhóm`}</span>
+                  </label>
                   <label className="m-sort">
                     Sắp xếp
                     <select
@@ -1168,6 +1182,15 @@ export default function InsightPage() {
                     );
                   })}
                 </div>
+                {checked.size > 0 && (
+                  <div className="m-actionbar only-phone" role="toolbar" aria-label="Thao tác với Trang đã chọn">
+                    <button type="button" className="m-ab-count" onClick={() => setChecked(new Set())} aria-label={`Bỏ chọn ${checked.size} Trang`}>
+                      <X size={18} aria-hidden="true" />
+                      <b>{checked.size}</b>
+                    </button>
+                    <GroupSelect groups={groups} value={undefined} placeholder="Chuyển vào nhóm…" onChange={(gid) => void moveChecked(gid)} onCreate={createGroup} />
+                  </div>
+                )}
                 <div className="table-wrap insight-table-wrap only-wide">
                   <table className="table insight-table">
                     <thead>
@@ -1339,6 +1362,7 @@ function GroupSelect({
   return (
     <select
       className="input"
+      aria-label={value === undefined ? placeholder ?? "Chọn nhóm" : "Nhóm của Trang"}
       value={value === undefined ? "" : value === null ? "none" : String(value)}
       style={compact ? { padding: "3px 6px", fontSize: 11, width: 140 } : { padding: "4px 8px", fontSize: 12 }}
       onChange={async (e) => {
@@ -1390,7 +1414,7 @@ function PagePicker({
   withinGroupId?: number | null;
   initial?: string[];
   confirmLabel: (n: number) => string;
-  onConfirm: (pageIds: string[]) => void | Promise<void>;
+  onConfirm: (pageIds: string[]) => unknown;
   onClose: () => void;
 }) {
   const [q, setQ] = useState("");
@@ -1591,7 +1615,7 @@ function GroupManager({
   onCreate: (name: string, color: string, parentId?: number | null) => Promise<Group | null>;
   onUpdate: (id: number, patch: { name?: string; color?: string; parentId?: number | null }) => void;
   onDelete: (g: Group) => void;
-  onAssign: (pageIds: string[], groupId: number | null) => Promise<void>;
+  onAssign: (pageIds: string[], groupId: number | null) => Promise<boolean>;
 }) {
   const [name, setName] = useState("");
   const [color, setColor] = useState(GROUP_COLORS[groups.length % GROUP_COLORS.length]);
@@ -1717,7 +1741,7 @@ function GroupManager({
                     onClick={() => setOpenGroup(openGroup === g.id ? null : g.id)}
                     aria-expanded={openGroup === g.id}
                     disabled={n === 0}
-                    title={n === 0 ? "Nhóm chưa có Trang" : "Xem / bỏ Trang trong nhóm"}
+                    title={n === 0 ? "Nhóm chưa có Trang" : "Xem / chuyển Trang trong nhóm"}
                   >
                     {n} Trang {n > 0 ? (openGroup === g.id ? "▴" : "▾") : ""}
                   </button>
@@ -1751,20 +1775,7 @@ function GroupManager({
                   </button>
                 </div>
                 {openGroup === g.id && members.length > 0 && (
-                  <div style={{ margin: "8px 0 4px 36px", border: "1px solid var(--line)", borderRadius: 8, maxHeight: 240, overflowY: "auto" }}>
-                    {members.map((p) => (
-                      <div key={p.id} style={{ display: "flex", gap: 10, alignItems: "center", padding: "6px 10px", borderBottom: "1px solid var(--line)" }}>
-                        <PageAvatar page={p} color={g.color} />
-                        <span className="insight-ellipsis" style={{ flex: 1, maxWidth: "100%", fontSize: 12 }} title={p.name}>
-                          {p.name}
-                        </span>
-                        {assignments[p.id] !== g.id && <span className="chip">{groupById.get(assignments[p.id])?.name}</span>}
-                        <button className="btn" style={{ padding: "2px 8px", fontSize: 12 }} onClick={() => onAssign([p.id], null)}>
-                          Bỏ khỏi nhóm
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+                  <GroupMembers group={g} members={members} groups={groups} assignments={assignments} onAssign={onAssign} onCreate={onCreate} />
                 )}
               </div>
             );
@@ -1802,6 +1813,80 @@ function GroupManager({
   );
 }
 
+// Pages of one group in the manager: move one with its own select, or tick
+// several and move them together.
+function GroupMembers({
+  group,
+  members,
+  groups,
+  assignments,
+  onAssign,
+  onCreate,
+}: {
+  group: Group;
+  members: Page[];
+  groups: Group[];
+  assignments: Record<string, number>;
+  onAssign: (pageIds: string[], groupId: number | null) => Promise<boolean>;
+  onCreate: (name: string, color: string) => Promise<Group | null>;
+}) {
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const picked = members.filter((p) => sel.has(p.id)); // pages already moved away drop out
+  const all = picked.length === members.length;
+  async function movePicked(groupId: number | null) {
+    if (await onAssign(picked.map((p) => p.id), groupId)) setSel(new Set());
+  }
+  return (
+    <div className="insight-members">
+      <div className="insight-members-head">
+        <label>
+          <input
+            type="checkbox"
+            checked={all}
+            ref={(el) => {
+              if (el) el.indeterminate = picked.length > 0 && !all;
+            }}
+            onChange={() => setSel(all ? new Set() : new Set(members.map((p) => p.id)))}
+          />
+          {picked.length ? `Đã chọn ${picked.length}/${members.length} Trang` : `Chọn tất cả (${members.length})`}
+        </label>
+        {picked.length > 0 ? (
+          <GroupSelect groups={groups} value={undefined} placeholder="Chuyển vào nhóm…" onChange={(gid) => void movePicked(gid)} onCreate={onCreate} />
+        ) : (
+          <span style={{ fontSize: 12, color: "var(--muted)" }}>Tích chọn để chuyển nhiều Trang cùng lúc</span>
+        )}
+      </div>
+      <div className="insight-members-list">
+        {members.map((p) => (
+          <div key={p.id} className="insight-members-row">
+            <label>
+              <input
+                type="checkbox"
+                checked={sel.has(p.id)}
+                onChange={() =>
+                  setSel((prev) => {
+                    const next = new Set(prev);
+                    if (!next.delete(p.id)) next.add(p.id);
+                    return next;
+                  })
+                }
+              />
+              <PageAvatar page={p} color={group.color} />
+              <span className="insight-ellipsis" style={{ flex: 1, maxWidth: "100%", fontSize: 12 }} title={p.name}>
+                {p.name}
+              </span>
+            </label>
+            <GroupSelect groups={groups} value={assignments[p.id] ?? null} onChange={(gid) => void onAssign([p.id], gid)} onCreate={onCreate} compact />
+            <button className="btn only-wide" style={{ padding: "2px 8px", fontSize: 12 }} onClick={() => void onAssign([p.id], null)}>
+              Bỏ khỏi nhóm
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 // "Quản lý token" tab: paste System User / User / Page tokens and see, per
 // token, the pages it reads — with group assignment right there.
 function TokenManager({
@@ -1826,7 +1911,7 @@ function TokenManager({
   onAdd: (raw: string, label: string) => Promise<boolean>;
   onDelete: (t: Token) => void;
   onRename: (t: Token, label: string) => void;
-  onAssign: (pageIds: string[], groupId: number | null) => Promise<void>;
+  onAssign: (pageIds: string[], groupId: number | null) => Promise<boolean>;
   onCreateGroup: (name: string, color: string) => Promise<Group | null>;
   lists: Record<number, PageList>;
   onReload: (list: Token[]) => Promise<Record<number, ReloadResult>>;
