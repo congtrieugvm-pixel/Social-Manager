@@ -19,7 +19,7 @@ export const token = () => Array.from(crypto.getRandomValues(new Uint8Array(32))
 const pending = ["queued", "claimed"];
 const active = [...pending, "running"];
 const statuses = ["starting", "open", "needs_verification", "unverified", "logged_in", "wrong_account", "closed", "error", "interrupted"];
-const errorCodes = ["REWARDS_MANUAL", "REWARDS_FAILED", "PROXY_FAILED", "BROWSER_FAILED", "PROFILE_BUSY", "LOGIN_MANUAL", "WRONG_PASSWORD", "NETWORK", "INTERRUPTED", "CONFIG_CHANGED", "CLOSED", 'FOLDER_EMPTY', 'FOLDER_INVALID', 'FILE_MISSING', 'FILE_USED', 'POST_UNKNOWN', 'POST_MANUAL', 'POST_SCHEDULE_MANUAL', 'UPLOAD_FAILED', 'FILE_CHANGED', 'HIDE_MANUAL', 'HIDE_FAILED', 'FEED_MANUAL', 'FEED_FAILED', 'RENAME_FAILED', 'RENAME_TAKEN', 'RENAME_LIMIT', 'PASSWORD_FAILED', 'PASSWORD_UNKNOWN', 'PASSWORD_NO_MAIL'];
+const errorCodes = ["REWARDS_MANUAL", "REWARDS_FAILED", "PROXY_FAILED", "PROXY_AUTH", "PROXY_DOWN", "BROWSER_FAILED", "PROFILE_BUSY", "LOGIN_MANUAL", "WRONG_PASSWORD", "NETWORK", "INTERRUPTED", "CONFIG_CHANGED", "CLOSED", 'FOLDER_EMPTY', 'FOLDER_INVALID', 'FILE_MISSING', 'FILE_USED', 'POST_UNKNOWN', 'POST_MANUAL', 'POST_SCHEDULE_MANUAL', 'UPLOAD_FAILED', 'FILE_CHANGED', 'HIDE_MANUAL', 'HIDE_FAILED', 'FEED_MANUAL', 'FEED_FAILED', 'RENAME_FAILED', 'RENAME_TAKEN', 'RENAME_LIMIT', 'PASSWORD_FAILED', 'PASSWORD_UNKNOWN', 'PASSWORD_NO_MAIL'];
 const atLeast = (version: string, [a, b, c]: [number, number, number]) => {
   if (!/^\d+\.\d+\.\d+$/.test(version)) return false;
   const [x, y, z] = version.split('.').map(Number);
@@ -43,6 +43,8 @@ function hideProgress(raw: unknown) {
     status: ['completed', 'stopped', 'error'].includes(r.status as string) ? (r.status as string) : null,
   };
 }
+/** What the agent reports for a task whose window is not there (its own `open` job failed). */
+const NO_WINDOW_ERRORS = ['HIDE_MANUAL', 'FEED_MANUAL', 'POST_MANUAL', 'RENAME_FAILED', 'PASSWORD_FAILED', 'REWARDS_MANUAL'];
 const code = (v: unknown) => typeof v === "string" && errorCodes.includes(v) ? v : "BROWSER_FAILED";
 
 export function normalizeServer(value: unknown): string {
@@ -813,6 +815,13 @@ export async function sync(device: Device, b: Record<string, unknown>) {
   for (const r of reports) {
     const job = jobById.get(String(r.jobId));
     if (!job || finished.has(job.id)) continue;
+    // A task that waited for the account's window only knows "no window": when the `open` job that
+    // owned that window failed, its reason (proxy, wrong password…) is the one to show.
+    if (r.done === true && job.accountId && NO_WINDOW_ERRORS.includes(String(r.error))) {
+      const [opening] = await db.select({ error: jobs.error }).from(profiles).innerJoin(jobs, eq(jobs.id, profiles.jobId))
+        .where(and(eq(profiles.accountId, job.accountId), eq(profiles.ownerUserId, device.ownerUserId), eq(jobs.kind, 'open'), eq(jobs.state, 'error')));
+      if (opening?.error) r.error = opening.error;
+    }
     // Where the window's login / sign-up is (agent 1.0.33+): kept on the job for the web.
     if (isRecord(r.step) && typeof r.step.name === 'string' && /^[a-z_]{2,20}$/.test(r.step.name)) {
       const detail = typeof r.step.detail === 'string' ? r.step.detail.slice(0, 120) : undefined;

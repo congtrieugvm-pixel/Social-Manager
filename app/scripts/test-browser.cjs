@@ -229,6 +229,22 @@ const req = token => new Request('https://test.invalid', { headers: { Authorizat
     assert.equal(row('browser_profiles').find(p => p.account_id === 11).status, 'logged_in');
     assert.deepEqual(sync.allowed, [opened.profileId]);
 
+    // 2b) The window's `open` fails on its proxy while a hide waits for it: the hide shows that reason.
+    sqlite.exec("INSERT INTO accounts(id,owner_user_id,username) VALUES (12,1,'fay')");
+    await s.queue(1, { deviceId: device.id, kind: 'open', ids: [12] });
+    sync = await s.sync(device, { runId: 'hide-run', capacity: 2, knownJobs: [opened.id] });
+    const broken = await s.claim(device, sync.job.id);
+    await s.queue(1, { deviceId: device.id, kind: 'hide', ids: [12] });
+    sync = await s.sync(device, { runId: 'hide-run', capacity: 2, knownJobs: [opened.id, broken.id] });
+    const waiting = await s.claim(device, sync.job.id);
+    assert.equal(waiting.reuse, true);
+    await s.sync(device, { runId: 'hide-run', capacity: 2, knownJobs: [opened.id, broken.id, waiting.id], reports: [
+      { jobId: broken.id, profileId: broken.profileId, status: 'error', done: true, error: 'PROXY_AUTH' },
+      { jobId: waiting.id, profileId: waiting.profileId, status: 'error', done: true, error: 'HIDE_MANUAL' },
+    ] });
+    assert.equal(row('browser_jobs').find(j => j.id === broken.id).error, 'PROXY_AUTH');
+    assert.equal(row('browser_jobs').find(j => j.id === waiting.id).error, 'PROXY_AUTH');
+
     // 3) Another user can never queue hide on this account.
     const foreign = await s.queue(2, { deviceId: device.id, kind: 'hide', ids: [10] }).catch(e => e);
     assert.ok(foreign.status === 409 || foreign.results?.[0]?.ok === false);

@@ -57,7 +57,7 @@ const ERROR_TEXT: Record<string, string> = {
   REWARDS_FAILED: "TikTok Studio không trả về trạng thái Creator Rewards — chạy lại sau",
   HIDE_FAILED: "Chưa ẩn hết bài — chạy lại, bài đã riêng tư sẽ được bỏ qua",
   CLOSED: "Cửa sổ bị đóng trước khi xong", INTERRUPTED: "Đã dừng giữa chừng", CONFIG_CHANGED: "Cấu hình đổi — gửi lại lệnh",
-  PROFILE_BUSY: "Hồ sơ đang bận hoặc còn khóa", RENAME_TAKEN: "Username đã có người dùng (đã thử thêm số)", RENAME_LIMIT: "TikTok chỉ cho đổi username 30 ngày một lần", RENAME_FAILED: "Không đổi được username", WRONG_PASSWORD: "Sai mật khẩu (TikTok báo cho cả username lẫn email) — đã đóng cửa sổ. Sửa mật khẩu đã lưu rồi thử lại.", PROXY_FAILED: "Proxy lỗi trên máy Windows", BROWSER_FAILED: "Không mở được trình duyệt",
+  PROFILE_BUSY: "Hồ sơ đang bận hoặc còn khóa", RENAME_TAKEN: "Username đã có người dùng (đã thử thêm số)", RENAME_LIMIT: "TikTok chỉ cho đổi username 30 ngày một lần", RENAME_FAILED: "Không đổi được username", WRONG_PASSWORD: "Sai mật khẩu (TikTok báo cho cả username lẫn email) — đã đóng cửa sổ. Sửa mật khẩu đã lưu rồi thử lại.", PROXY_FAILED: "Proxy của tài khoản không dùng được nên không mở được trình duyệt — kiểm tra hoặc đổi proxy rồi chạy lại", PROXY_AUTH: "Proxy từ chối đăng nhập (hết hạn hoặc sai username/mật khẩu) — gia hạn hoặc đổi proxy rồi chạy lại", PROXY_DOWN: "Máy chủ proxy không phản hồi — đổi proxy khác hoặc hỏi bên bán proxy", BROWSER_FAILED: "Không mở được trình duyệt",
   POST_MANUAL: "Chưa đăng nhập được hoặc không vào được trang đăng bài — mở trình duyệt kiểm tra rồi đăng lại",
   POST_UNKNOWN: "Đã bấm Đăng nhưng chưa thấy TikTok xác nhận — kiểm tra trang cá nhân trước khi đăng lại",
   POST_SCHEDULE_MANUAL: "Không đặt được giờ lên lịch — đã dừng để không đăng sai giờ",
@@ -65,6 +65,8 @@ const ERROR_TEXT: Record<string, string> = {
   FILE_MISSING: "Không còn file đã chọn trong thư mục — chọn lại file", FILE_USED: "File đã chọn đã được đăng rồi — chọn file khác",
   UPLOAD_FAILED: "TikTok tải video lên không được (đã tự thử lại) hoặc quá chậm — thường do mạng/proxy; video được trả lại hàng chờ để đăng lần sau",
 };
+/** Shown in the pill itself: the task is fine, the account's proxy is not. */
+const proxyNote = (error?: string | null) => (error?.startsWith("PROXY_") ? " · lỗi proxy" : "");
 const KIND_TEXT: Record<Kind, string> = { open: "mở trình duyệt", close: "đóng trình duyệt", hide: "ẩn bài", feed: "lướt feed", post: "đăng bài", rename: "đổi username", rewards: "kiểm tra Creator Rewards" };
 interface PostResult { posted: number; total: number; error?: string; step?: string }
 function parsePost(job?: Job): PostResult | null {
@@ -216,13 +218,13 @@ export function useTikTokBrowser(usernames: (id: number) => string | undefined) 
           label: (STATUS_LABEL[profile!.status] ?? profile!.status) + (stepText && profile!.status !== "logged_in" ? ` · ${stepText}` : "") + (rewardsFailed ? " · lỗi Creator Rewards" : ""),
           detail: rewardsFailed ? rewardsError : profile!.status === "needs_verification" ? "Hoàn tất CAPTCHA/OTP trong cửa sổ trình duyệt" : stepText ?? undefined };
       } else if (rewardsFailed) {
-        view = { tone: "danger", busy: false, hasWindow, hiding: false, pendingJobIds, label: "Kiểm tra Creator Rewards lỗi", detail: rewardsError };
+        view = { tone: "danger", busy: false, hasWindow, hiding: false, pendingJobIds, label: "Kiểm tra Creator Rewards lỗi" + proxyNote(rewards!.error), detail: rewardsError };
       } else if (hide && r) {
         view = hide.state === "done"
           ? { tone: "good", busy: false, hasWindow, hiding: false, pendingJobIds, label: `Đã ẩn bài · ${r.changed} bài`, detail: `${r.skipped} bài vốn đã riêng tư` }
           : { tone: "danger", busy: false, hasWindow, hiding: false, pendingJobIds, label: "Ẩn bài chưa xong", detail: (hide.error && ERROR_TEXT[hide.error]) || r.message };
       } else if (hide && hide.state === "error") {
-        view = { tone: "danger", busy: false, hasWindow, hiding: false, pendingJobIds, label: "Ẩn bài lỗi", detail: (hide.error && ERROR_TEXT[hide.error]) || undefined };
+        view = { tone: "danger", busy: false, hasWindow, hiding: false, pendingJobIds, label: "Ẩn bài lỗi" + proxyNote(hide.error), detail: (hide.error && ERROR_TEXT[hide.error]) || undefined };
       } else if (post && post.state === "done") {
         const full = !pr || pr.posted >= pr.total;
         view = { tone: full ? "good" : "warn", busy: false, hasWindow, hiding: false, pendingJobIds,
@@ -232,9 +234,9 @@ export function useTikTokBrowser(usernames: (id: number) => string | undefined) 
         let handle = ""; try { handle = (JSON.parse(rename.result ?? "{}") as { handle?: string }).handle ?? ""; } catch { /* old row */ }
         view = { tone: "good", busy: false, hasWindow, hiding: false, pendingJobIds, label: handle ? `Đã đổi username → @${handle}` : "Đã đổi username" };
       } else if (rename && rename.state === "error" && rename.createdAt > state.now - 6 * 3600) {
-        view = { tone: "danger", busy: false, hasWindow, hiding: false, pendingJobIds, label: "Đổi username lỗi", detail: (rename.error && ERROR_TEXT[rename.error]) || undefined };
+        view = { tone: "danger", busy: false, hasWindow, hiding: false, pendingJobIds, label: "Đổi username lỗi" + proxyNote(rename.error), detail: (rename.error && ERROR_TEXT[rename.error]) || undefined };
       } else if (post && post.state === "error") {
-        view = { tone: "danger", busy: false, hasWindow, hiding: false, pendingJobIds, label: "Đăng bài lỗi", detail: (post.error && ERROR_TEXT[post.error]) || undefined };
+        view = { tone: "danger", busy: false, hasWindow, hiding: false, pendingJobIds, label: "Đăng bài lỗi" + proxyNote(post.error), detail: (post.error && ERROR_TEXT[post.error]) || undefined };
       }
       if (view) map.set(id, view);
     }

@@ -13,6 +13,7 @@ import { Operation } from './operation.js';
 import { readPassword } from './password.js';
 import { postVideo, saveDebug, listVideos, fileChunks, type PostProgress } from './posting.js';
 import { opensOwnWindow } from './jobs.js';
+import { proxyProblem } from './proxy.js';
 import { hidePosts, waitForLogin, type HideProgress } from './hide.js';
 import { browseFeed, type FeedProgress } from './feed.js';
 import { startManager, openManagerWindow, ensureShortcut, readArrange, ensureBoard, type Tile, type TilePost, type LastResult } from './manager.js';
@@ -23,7 +24,7 @@ import { checkRewards, rewardsText, type RewardsResult } from './rewards.js';
 import { inEnglish } from './login.js';
 import { ensureAutostart, disableAutostart, EXIT_NO_RESTART } from './autostart.js';
 
-const VERSION = '1.0.37';
+const VERSION = '1.0.38';
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 async function api<T>(s: Pick<Settings, 'origin'> & Partial<Settings>, route: string, body: unknown): Promise<T> {
   const payload = JSON.stringify(body).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
@@ -345,7 +346,9 @@ async function run() {
         if (stopped || Date.now() - lastLease > 90000 || !allowed.has(job.profileId!)) await close(job.profileId!);
       }
     } catch (e) {
-      const error = e instanceof Error && ['PROFILE_BUSY', 'INTERRUPTED', 'WRONG_PASSWORD', 'FOLDER_EMPTY', 'FOLDER_INVALID', 'FILE_MISSING', 'FILE_USED', 'POST_UNKNOWN', 'POST_MANUAL', 'POST_SCHEDULE_MANUAL', 'UPLOAD_FAILED', 'HIDE_MANUAL', 'HIDE_FAILED', 'FEED_MANUAL', 'FEED_FAILED', 'RENAME_FAILED', 'RENAME_TAKEN', 'RENAME_LIMIT', 'PASSWORD_FAILED', 'PASSWORD_UNKNOWN', 'PASSWORD_NO_MAIL', 'REWARDS_MANUAL', 'REWARDS_FAILED'].includes(e.message) ? e.message : job.proxy ? 'PROXY_FAILED' : 'BROWSER_FAILED';
+      let error = e instanceof Error && ['PROFILE_BUSY', 'INTERRUPTED', 'WRONG_PASSWORD', 'FOLDER_EMPTY', 'FOLDER_INVALID', 'FILE_MISSING', 'FILE_USED', 'POST_UNKNOWN', 'POST_MANUAL', 'POST_SCHEDULE_MANUAL', 'UPLOAD_FAILED', 'HIDE_MANUAL', 'HIDE_FAILED', 'FEED_MANUAL', 'FEED_FAILED', 'RENAME_FAILED', 'RENAME_TAKEN', 'RENAME_LIMIT', 'PASSWORD_FAILED', 'PASSWORD_UNKNOWN', 'PASSWORD_NO_MAIL', 'REWARDS_MANUAL', 'REWARDS_FAILED'].includes(e.message) ? e.message : job.proxy ? 'PROXY_FAILED' : 'BROWSER_FAILED';
+      // Say what is wrong with the proxy: login refused (expired) or its server not answering.
+      if (error === 'PROXY_FAILED' && job.proxy) error = await proxyProblem(job.proxy);
       const was = running.get(job.id)?.post;
       finish(job, { ok: false, error, ...(was ? { posted: was.posted, total: was.total } : {}) });
       // A window this job opened keeps reporting its status under job.id; give the outcome its own key.
